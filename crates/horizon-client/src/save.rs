@@ -1465,13 +1465,17 @@ pub fn encode_with(
                     map.insert(ATTACHMENTS_KEY.into(), Tag::Compound(data));
                 }
             }
-            if let Some(r) = extras.and_then(|x| x.rolled_loot.iter().find(|r| r.pos == *p))
+            if matches!(e, crate::containers::BlockEntity::Chest(_))
                 && let Tag::Compound(map) = &mut saved
-                && !r.restore(map)
             {
-                // A loaded source still carries the table; kept, it rolls again on load.
-                map.remove(&"LootTable".into());
-                map.remove(&"LootTableSeed".into());
+                let restored = extras
+                    .and_then(|x| x.rolled_loot.iter().find(|r| r.pos == *p))
+                    .is_some_and(|r| r.restore(map));
+                if !restored {
+                    // A loaded source still carries the table; kept, it rolls again on load.
+                    map.remove(&"LootTable".into());
+                    map.remove(&"LootTableSeed".into());
+                }
             }
             saved
         })
@@ -5613,6 +5617,14 @@ mod tests {
         let emptied = saved_chest(&chunk);
         assert!(emptied.get("LootTable").is_none());
         assert!(emptied.get("LootTableSeed").is_none());
+        // Opening the chest removes its rolled_loot entry (`unpack_opened_loot`);
+        // emptying it afterwards must still drop the source's LootTable.
+        let mut unpacked_extras = ChunkExtras::clone(chunk.saved.as_ref().unwrap());
+        unpacked_extras.rolled_loot.clear();
+        chunk.saved = Some(Arc::new(unpacked_extras));
+        let unpacked_emptied = saved_chest(&chunk);
+        assert!(unpacked_emptied.get("LootTable").is_none());
+        assert!(unpacked_emptied.get("LootTableSeed").is_none());
     }
 
     #[test]

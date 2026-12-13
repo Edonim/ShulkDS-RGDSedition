@@ -1470,14 +1470,26 @@ impl Loading {
             horizon_client::ui_theme::draw_boot(&self.boot, batch, &logs);
             return;
         };
-        // A content build holds the menu too: its line says what the wait is for.
-        if self.menu.pending.is_some() || self.progress.noted().is_some() {
-            horizon_client::level_loading::draw_loading_overlay(
-                batch,
-                &gui.atlas,
-                &self.progress.line(),
-                self.progress.fraction(),
-                self.settings.file.bool("darkMojangStudiosBackground"),
+        let rest_progress = match &self.loaded {
+            Some(Ok(loaded)) => loaded
+                .rest_loader
+                .as_ref()
+                .filter(|l| !l.ready().unwrap_or(true))
+                .map(|l| (l.progress.line(), l.progress.fraction())),
+            _ => None,
+        };
+        // A content build or background world-resource load holds the menu too:
+        // its line says what the wait is for.
+        if self.menu.pending.is_some() || self.progress.noted().is_some() || rest_progress.is_some()
+        {
+            let (line, fraction) = if self.menu.pending.is_some() || self.progress.noted().is_some()
+            {
+                (self.progress.line(), self.progress.fraction())
+            } else {
+                rest_progress.unwrap_or_default()
+            };
+            horizon_client::level_loading::draw_shulkds_loading_overlay(
+                batch, &gui.atlas, &line, fraction,
             );
         } else if let Some((win, frame)) = &mut self.menu.win {
             let now = Instant::now();

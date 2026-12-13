@@ -1850,6 +1850,10 @@ impl HudAtlas {
                 include_bytes!("../assets/shulkds/logo_dualscreen.png"),
             ),
             (
+                "shulkds/logo_loading",
+                include_bytes!("../assets/shulkds/logo_loading.png"),
+            ),
+            (
                 "shulkds/virtual_mouse",
                 include_bytes!("../assets/shulkds/virtual_mouse.png"),
             ),

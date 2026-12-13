@@ -261,10 +261,39 @@ fn sky_visible(frame: &Frame) -> bool {
 /// The world pass's part that draws a shader pack's solid terrain: the world's colour and
 /// depth loaded, and its `surface` target, cleared on the first of these passes.
 fn apply_viewport(pass: &mut wgpu::RenderPass<'_>, viewport: Option<[u32; 4]>) {
-    if let Some([x, y, w, h]) = viewport {
+    if let Some([x, y, w, h]) = viewport
+        && w > 0
+        && h > 0
+    {
         pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
         pass.set_scissor_rect(x, y, w, h);
     }
+}
+
+fn scale_viewport_rect(
+    [x, y, w, h]: [u32; 4],
+    surface_size: [u32; 2],
+    target_size: [u32; 2],
+) -> Option<[u32; 4]> {
+    let [sw, sh] = [surface_size[0].max(1), surface_size[1].max(1)];
+    let [tw, th] = [target_size[0].max(1), target_size[1].max(1)];
+    if sw == tw && sh == th {
+        let cx = x.min(tw);
+        let cy = y.min(th);
+        return Some([cx, cy, w.min(tw - cx), h.min(th - cy)]);
+    }
+    let sx = ((x as f32 * tw as f32) / sw as f32).floor() as u32;
+    let sy = ((y as f32 * th as f32) / sh as f32).floor() as u32;
+    let sx1 = (((x + w) as f32 * tw as f32) / sw as f32).ceil() as u32;
+    let sy1 = (((y + h) as f32 * th as f32) / sh as f32).ceil() as u32;
+    let sx = sx.min(tw);
+    let sy = sy.min(th);
+    Some([
+        sx,
+        sy,
+        sx1.saturating_sub(sx).min(tw - sx),
+        sy1.saturating_sub(sy).min(th - sy),
+    ])
 }
 fn surface_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
@@ -6207,10 +6236,20 @@ impl Renderer {
         View::screen(yaw, pitch, fov_degrees, aspect, far)
     }
     pub fn apply_world_viewport(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if let Some([x, y, w, h]) = self.viewport_override {
-            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
-            pass.set_scissor_rect(x, y, w, h);
-        }
+        apply_viewport(
+            pass,
+            self.scaled_viewport([self.config.width, self.config.height]),
+        );
+    }
+
+    /// Scale and clamp `viewport_override` (in surface coordinates) to `target_size`
+    /// so `set_scissor_rect` stays inside offscreen FSR / `world_post` targets.
+    pub fn scaled_viewport(&self, target_size: [u32; 2]) -> Option<[u32; 4]> {
+        scale_viewport_rect(
+            self.viewport_override?,
+            [self.config.width, self.config.height],
+            target_size,
+        )
     }
     /// Render a HudBatch directly into an external TextureView using the primary depth buffer.
     pub fn render_hud_to_view(
@@ -8266,7 +8305,11 @@ impl Renderer {
                 pass.draw_indexed(0..shadow_only_quads * 6, first as i32, 0..1);
             }
         }
-        let world_viewport = self.viewport_override;
+        let world_target_size = scaled
+            .as_ref()
+            .and_then(|_| self.world_post.size())
+            .unwrap_or([self.config.width, self.config.height]);
+        let world_viewport = self.scaled_viewport(world_target_size);
         if native_sky_pass
             && let Some(native) = &mut self.native
             && let Some(sky) = &native.sky
@@ -8511,7 +8554,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            self.apply_world_viewport(&mut pass);
+            apply_viewport(&mut pass, world_viewport);
             pass.set_bind_group(0, &self.group, &[]);
             pack_frame(&mut pass);
             // The vanilla Overworld sky waits for solid terrain (`late_sky`).
@@ -8592,7 +8635,7 @@ impl Renderer {
                         surface,
                         world_depth,
                         clear,
-                        self.viewport_override,
+                        world_viewport,
                     )
                     .forget_lifetime();
                     pass.set_bind_group(0, &self.group, &[]);
@@ -8608,7 +8651,7 @@ impl Renderer {
                     true,
                     None,
                     "",
-                    self.viewport_override,
+                    world_viewport,
                 )
                 .forget_lifetime();
                 pass.set_bind_group(0, &self.group, &[]);
@@ -8676,7 +8719,7 @@ impl Renderer {
                                     keep_depth,
                                     self.own_timing.as_mut(),
                                     "World after culling",
-                                    self.viewport_override,
+                                    world_viewport,
                                 ),
                             };
                             pass.set_bind_group(0, &self.group, &[]);
@@ -8744,7 +8787,7 @@ impl Renderer {
                                     keep_depth,
                                     self.own_timing.as_mut(),
                                     "World after culling",
-                                    self.viewport_override,
+                                    world_viewport,
                                 ),
                             };
                             pass.set_bind_group(0, &self.group, &[]);
@@ -9006,7 +9049,7 @@ impl Renderer {
                     keep_depth,
                     self.own_timing.as_mut(),
                     "World after copy",
-                    self.viewport_override,
+                    world_viewport,
                 );
                 pass.set_bind_group(0, &self.group, &[]);
                 pack_frame(&mut pass);
@@ -9178,7 +9221,7 @@ impl Renderer {
                         true,
                         self.own_timing.as_mut(),
                         "World after OIT",
-                        self.viewport_override,
+                        world_viewport,
                     );
                     pass.set_bind_group(0, &self.group, &[]);
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -11620,5 +11663,19 @@ fn reported(l: horizon_hdr::wayland::Luminances) -> crate::graphics::Reported {
         paper_white: 203,
         peak: peak.clamp(200, 10_000),
         black: hundredths_of_a_nit(l.target_min * 203.0 / l.reference.max(1.0)),
+    }
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::scale_viewport_rect;
+
+    #[test]
+    fn scaled_viewport_stays_within_fsr_render_target() {
+        let [sx, sy, sw, sh] =
+            scale_viewport_rect([490, 0, 939, 528], [1920, 1080], [1133, 637]).unwrap();
+        assert!(sx + sw <= 1133);
+        assert!(sy + sh <= 637);
+        assert!(sw > 0 && sh > 0);
     }
 }

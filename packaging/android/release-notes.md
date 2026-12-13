@@ -1,18 +1,19 @@
-## ShulkDS v1.0.8
+ShulkDS `1.0.9` updates the app icon, adds the ShulkDS loading screen, and fixes first-launch crashes, FSR sleep crashes, loot chest restocking, and menu outlines.
 
-- **Grindstone:** Fixed an empty menu data access that could disrupt movement and saving after interacting with its slots.
-- **Stonecutter:** A normal tap, click, or controller A press now crafts one result.
-- **Shulker Box:** Corrected the three-row Legacy screen size and slot positions for both local and server menus.
-- **Villager trading:** Shows the original price crossed out beside a discounted price. Trade previews now fit enchantment labels and potion or tipped-arrow effects within the panel.
-- **Animal attraction:** Animals can recognize suitable breeding food in the player’s offhand.
-- **Mooshrooms:** Corrected face culling on their mushrooms to prevent flicker.
+## Highlights
+
+- **New ShulkDS App Icon:** Updated the adaptive and legacy launcher icons and splash background color.
+- **ShulkDS Loading Screen & First-Launch Fix:** Added the ShulkDS loading screen logo and waited for world resources to finish loading before entering the title screen so cold first launches no longer crash.
+- **Sleep & Lid-Close Crash Fix with FSR:** Scaled the emulated world viewport to match the offscreen FSR render target so sleeping or closing the lid with FSR enabled no longer crashes.
+- **Village Loot Chest Restock Fix:** Emptying a village or structure loot chest and rejoining the world no longer restocks the chest.
+- **Legacy Tab & Panel Outlines:** Replaced downscaled Legacy4J tab and panel textures with full-resolution sprites and fixed 9-slice scaling across Creative, Crafting, and dashboard menus.
 
 ## Install
 
-- Accept the in-app update prompt inside ShulkDS, check **Options -> Horizon / ShulkDS -> Check for Updates**, or download **`shulkds-1.0.8-arm64-v8a.apk`** below.
+- Accept the in-app update prompt inside ShulkDS, check **Options -> Horizon / ShulkDS -> Check for Updates**, or download **`shulkds-1.0.9-arm64-v8a.apk`** below.
 
 ## SHA-256
 
 ```text
-eb9da91f7499727a2981c0dc96fd4b1076d5166cb1848364e2887d6c80f6417e  shulkds-1.0.8-arm64-v8a.apk
+747a1f49f21800fc70a438908ae3189d48c7108a6b98e9aaf355c08f4acb9a64  shulkds-1.0.9-arm64-v8a.apk
 ```

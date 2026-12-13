@@ -173,9 +173,22 @@ fn nine_slice_metadata(sprite: &str) -> Option<NineSlice> {
 /// The sprite's nine-slice metadata; without any (no resources loaded), its
 /// GUI size and the widgets' usual borders.
 fn scaling(sprite: &str, r: &Rect) -> NineSlice {
-    nine_slice_metadata(sprite).unwrap_or(NineSlice {
-        width: r.w,
-        height: r.h,
+    if let Some(n) = nine_slice_metadata(sprite) {
+        return n;
+    }
+    let (width, height) = match sprite {
+        "legacy/tiles/panel" | "legacy/tiles/panel_recess" | "legacy/tiles/entity_panel" => {
+            (24, 24)
+        }
+        "legacy/tiles/high_tab_left"
+        | "legacy/tiles/high_tab_middle"
+        | "legacy/tiles/high_tab_right"
+        | "legacy/tiles/low_tab" => (17, 17),
+        _ => (r.w, r.h),
+    };
+    NineSlice {
+        width,
+        height,
         border: match sprite {
             "gui/sprites/widget/button"
             | "gui/sprites/widget/button_highlighted"
@@ -184,7 +197,7 @@ fn scaling(sprite: &str, r: &Rect) -> NineSlice {
                 [2, 2, 2, 3]
             }
             "legacy/tiles/panel" | "legacy/tiles/panel_recess" | "legacy/tiles/entity_panel" => {
-                [3; 4]
+                [8; 4]
             }
             "legacy/tiles/high_tab_left"
             | "legacy/tiles/high_tab_middle"
@@ -193,7 +206,7 @@ fn scaling(sprite: &str, r: &Rect) -> NineSlice {
             _ => [1; 4],
         },
         stretch_inner: false,
-    })
+    }
 }
 /// The region `[x, y, w, h]` of a sprite `size` GUI pixels large, in its
 /// own units (`TextureAtlasSprite.getU(x / width)`).

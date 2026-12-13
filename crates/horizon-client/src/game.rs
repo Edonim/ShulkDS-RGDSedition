@@ -22596,9 +22596,17 @@ impl Loading {
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
     fn ready_for_handoff(&self) -> bool {
-        self.title_drawn
-            || self.menu.pending.is_some()
-            || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
+        let rest_done = match &self.loaded {
+            Some(Ok(loaded)) => loaded
+                .rest_loader
+                .as_ref()
+                .is_none_or(|l| l.ready().unwrap_or(true)),
+            _ => true,
+        };
+        rest_done
+            && (self.title_drawn
+                || self.menu.pending.is_some()
+                || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT))
     }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.suspended = false;
@@ -23147,7 +23155,7 @@ impl Loading {
         ui.finish();
         self.imports.draw(&gui.atlas, batch);
     }
-    fn finish(&mut self, loaded: Loaded) -> Result<Option<split::Split<'static>>> {
+    fn finish(&mut self, mut loaded: Loaded) -> Result<Option<split::Split<'static>>> {
         let handoff_at = Instant::now();
         let mut options = self.options.take().ok_or("loading already finished")?;
         options.resources = loaded.root.clone();
@@ -23198,6 +23206,9 @@ impl Loading {
         // The game borrows its shared resources for the process's lifetime,
         // like the single copy an integrated server would share.
         let res: &'static Arc<Resources> = Box::leak(Box::new(loaded.resources));
+        if let Some(rest) = loaded.rest_loader.take() {
+            rest.finish()?;
+        }
         let game_at = Instant::now();
         let game_step = startup::step("handoff.start_game");
         let Some(mut game) = start_game(
@@ -23209,7 +23220,7 @@ impl Loading {
             audio,
             self.vanilla_root.clone(),
             self.started,
-            loaded.rest_loader,
+            None,
             Some(self.settings.clone()),
             loaded.game_cpu,
         )?

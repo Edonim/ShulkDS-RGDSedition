@@ -2542,6 +2542,15 @@ impl Game<'_> {
             .map(std::sync::Arc::unwrap_or_clone)
             .unwrap_or_default();
         extras.rolled_loot.retain(|r| r.pos != key);
+        if let Some((_, source)) = extras
+            .block_entity_sources
+            .iter_mut()
+            .find(|(pos, _)| *pos == key)
+            && let horizon_world::nbt::Tag::Compound(map) = source
+        {
+            map.remove(&"LootTable".into());
+            map.remove(&"LootTableSeed".into());
+        }
         chunk.saved = Some(std::sync::Arc::new(extras));
         self.world.modified.insert((key.0 >> 4, key.2 >> 4));
     }
@@ -2593,6 +2602,15 @@ impl Game<'_> {
             .map(std::sync::Arc::unwrap_or_clone)
             .unwrap_or_default();
         extras.rolled_loot.retain(|r| r.pos != key);
+        if let Some((_, source)) = extras
+            .block_entity_sources
+            .iter_mut()
+            .find(|(pos, _)| *pos == key)
+            && let horizon_world::nbt::Tag::Compound(map) = source
+        {
+            map.remove(&"LootTable".into());
+            map.remove(&"LootTableSeed".into());
+        }
         let taken = rolled.is_some();
         extras.rolled_loot.extend(rolled);
         chunk.saved = Some(std::sync::Arc::new(extras));

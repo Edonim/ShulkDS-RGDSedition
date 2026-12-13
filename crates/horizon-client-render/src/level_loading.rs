@@ -387,6 +387,10 @@ pub fn draw(
 
 /// `LoadingOverlay.MOJANG_STUDIOS_LOGO_LOCATION`, from the player's own resources.
 pub const MOJANG_STUDIOS_LOGO: &str = "gui/title/mojangstudios";
+/// ShulkDS splash/loading logo (`#1B1424` background).
+pub const SHULKDS_LOADING_LOGO: &str = "shulkds/logo_loading";
+/// ShulkDS splash/loading background (`#1B1424`, ABGR `u32`).
+pub const SHULKDS_LOADING_BACKGROUND: u32 = 0xFF24_141B;
 
 /// `LoadingOverlay.extractRenderState`'s logo on a GUI `w` x `h`: the left
 /// half's corner, then each half's width and height.
@@ -452,6 +456,53 @@ pub fn draw_loading_overlay(
             batch.rect_uv(left as f32, y as f32, lw, lh, half, u32::MAX);
         }
     }
+    let bar_y = (f64::from(h) * 0.8325) as i32;
+    let x_center = (w as i32) / 2;
+    let [x0, y0, x1, y1] = [
+        x_center - half_width,
+        bar_y - 5,
+        x_center + half_width,
+        bar_y + 5,
+    ];
+    let filled = (((x1 - x0) - 2) as f32 * progress.clamp(0.0, 1.0)).ceil() as i32;
+    let white = u32::MAX;
+    fill_corners(batch, atlas, [x0 + 2, y0 + 2, x0 + filled, y1 - 2], white);
+    fill_corners(batch, atlas, [x0 + 1, y0, x1 - 1, y0 + 1], white);
+    fill_corners(batch, atlas, [x0 + 1, y1, x1 - 1, y1 - 1], white);
+    fill_corners(batch, atlas, [x0, y0, x0 + 1, y1], white);
+    fill_corners(batch, atlas, [x1, y0, x1 - 1, y1], white);
+    let text = Text::literal(line);
+    let tw = atlas.font.width_text(&text) as i32;
+    let text_top = (y0 - 9 - 3) as f32;
+    batch.text_styled(
+        atlas,
+        &text,
+        (x_center - tw / 2) as f32,
+        text_top,
+        white,
+        true,
+    );
+}
+
+/// ShulkDS loading overlay: `#1B1424` background matching the Android splash
+/// screen, centered `shulkds/logo_loading`, progress bar, and status line.
+pub fn draw_shulkds_loading_overlay(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    line: &str,
+    progress: f32,
+) {
+    let (w, h) = (batch.width, batch.height);
+    batch.fill(atlas, 0.0, 0.0, w, h, SHULKDS_LOADING_BACKGROUND);
+    if let Some(r) = atlas.sprites.get(SHULKDS_LOADING_LOGO).copied() {
+        let aspect = r.h as f32 / (r.w.max(1) as f32);
+        let logo_w = (w * 0.62).min(h * 1.8).round().max(1.0);
+        let logo_h = (logo_w * aspect).round().max(1.0);
+        let lx = ((w - logo_w) * 0.5).round();
+        let ly = (h * 0.45 - logo_h * 0.5).round();
+        batch.rect_uv(lx, ly, logo_w, logo_h, r, u32::MAX);
+    }
+    let (_, _, half_width, _) = logo_layout(w, h);
     let bar_y = (f64::from(h) * 0.8325) as i32;
     let x_center = (w as i32) / 2;
     let [x0, y0, x1, y1] = [

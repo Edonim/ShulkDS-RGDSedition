@@ -42,8 +42,8 @@ LABEL = "ShulkDS"
 # CI builds, signed with that repository's test key: the release key stays out of it.
 DEV_SUFFIX = ".dev"
 VARIANTS = {"dev": (DEV_SUFFIX, " Dev"), "preview": (".preview", " Preview")}
-VERSION_NAME = "1.0.8"
-VERSION_CODE = 74
+VERSION_NAME = "1.0.9"
+VERSION_CODE = 77
 MIN_SDK = 26  # AAudio (cpal)
 TARGET_SDK = 35
 PLATFORM = 36
@@ -123,7 +123,21 @@ def build_library(profile, ndk, sdk, abi=ABI):
             ["git", "status", "--porcelain"], cwd=ROOT, text=True))).lower()
     except (OSError, subprocess.CalledProcessError):
         pass  # An exported source archive may not have Git metadata.
-    env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " " + PAGE_FLAGS + " " + BUILD_ID_FLAGS).strip()
+    cargo_home = Path(env.get("CARGO_HOME") or (Path.home() / ".cargo"))
+    rustflags = []
+    if env.get("CARGO_ENCODED_RUSTFLAGS"):
+        rustflags.extend(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"))
+    elif env.get("RUSTFLAGS"):
+        rustflags.extend(env["RUSTFLAGS"].split())
+    rustflags.extend([
+        "-C", "link-arg=-Wl,-z,max-page-size=16384",
+        "-C", "link-arg=-Wl,--build-id=sha1",
+        f"--remap-path-prefix={ROOT}=.",
+        f"--remap-path-prefix={cargo_home}=/cargo",
+        f"--remap-path-prefix={Path.home()}=/home/builder",
+    ])
+    env.pop("RUSTFLAGS", None)
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(f for f in rustflags if f)
     run(
         "cargo", "ndk", "-t", abi, "--platform", MIN_SDK,
         "build", "--profile", profile, "-p", "horizon-android",
