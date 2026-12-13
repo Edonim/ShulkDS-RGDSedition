@@ -15,5 +15,5 @@ ShulkDS `1.0.9` updates the app icon, adds the ShulkDS loading screen, and fixes
 ## SHA-256
 
 ```text
-747a1f49f21800fc70a438908ae3189d48c7108a6b98e9aaf355c08f4acb9a64  shulkds-1.0.9-arm64-v8a.apk
+692a2ca381fb7912d2897bacab6cf81521c22a665bb73c0b222a0b60ea6ecb1e  shulkds-1.0.9-arm64-v8a.apk
 ```
