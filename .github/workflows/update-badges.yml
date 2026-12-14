@@ -1,0 +1,104 @@
+name: Update README Badges
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-badges:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refresh badge SVGs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import urllib.parse
+          import urllib.request
+
+          repo = os.environ["REPO"]
+          token = os.environ["GH_TOKEN"]
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "User-Agent": "shulkds-badge-updater",
+          }
+
+          releases = []
+          page = 1
+          while True:
+              url = f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  batch = json.loads(resp.read().decode("utf-8"))
+              if not batch:
+                  break
+              releases.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+
+          total_downloads = sum(
+              asset.get("download_count", 0)
+              for rel in releases
+              if not rel.get("draft")
+              for asset in rel.get("assets", [])
+          )
+
+          def fmt_metric(n: int) -> str:
+              if n >= 1_000_000:
+                  val = f"{n / 1_000_000:.1f}".removesuffix(".0")
+                  return f"{val}M"
+              if n >= 1_000:
+                  val = f"{n / 1_000:.1f}".removesuffix(".0")
+                  return f"{val}k"
+              return str(n)
+
+          badges_dir = pathlib.Path("packaging/badges")
+          badges_dir.mkdir(parents=True, exist_ok=True)
+
+          def fetch_svg(url: str) -> bytes:
+              req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return resp.read()
+
+          dl_label = urllib.parse.quote(fmt_metric(total_downloads), safe="")
+          dl_url = f"https://img.shields.io/badge/downloads-{dl_label}-4e357c"
+          (badges_dir / "downloads.svg").write_bytes(fetch_svg(dl_url))
+
+          latest = next(
+              (r for r in releases if not r.get("draft") and not r.get("prerelease")),
+              None,
+          )
+          if latest and latest.get("tag_name"):
+              tag = latest["tag_name"].replace("-", "--").replace("_", "__")
+              tag_q = urllib.parse.quote(tag, safe="")
+              rel_url = f"https://img.shields.io/badge/ShulkDS-{tag_q}-6b428a"
+              (badges_dir / "release.svg").write_bytes(fetch_svg(rel_url))
+
+          print(f"Updated downloads={total_downloads} ({fmt_metric(total_downloads)})")
+          PY
+
+      - name: Commit updated badges
+        run: |
+          if git diff --quiet packaging/badges/; then
+            echo "Badges unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add packaging/badges/downloads.svg packaging/badges/release.svg
+          git commit -m "Update release and downloads badges"
+          git push
