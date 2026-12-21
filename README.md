@@ -23,14 +23,23 @@ ShulkDS is a dual-screen Android fork of [Horizon](https://github.com/horizon-ru
   <img src="packaging/screenshots/dual_screen.png" alt="ShulkDS on Retroid Pocket Duo" width="600">
 </p>
 
+<p align="center">
+  <img src="packaging/screenshots/gameplay_map.png" alt="ShulkDS gameplay and live minimap" width="290">
+  &nbsp;&nbsp;
+  <img src="packaging/screenshots/options_quality.png" alt="ShulkDS split-screen options with live preview" width="290">
+  &nbsp;&nbsp;
+  <img src="packaging/screenshots/main_menu_dark.png" alt="ShulkDS dark mode main menu" width="290">
+</p>
+
 ## Highlights
 
 - **Dual-screen gameplay:** Clean 3D view on the top screen while your map, inventory, and settings stay open on the bottom touchscreen.
-- **Bottom screen dashboard:** Tabs for a framed live minimap with clock, compass, coordinates, live biome detection, pixel-art dimension icons, and FPS, alongside a touch inventory and quick option sliders.
+- **Bottom screen dashboard:** Framed live minimap with clock, compass, coordinates, live biome detection, dimension icons, and FPS alongside a touch inventory and quick options.
+- **Split-screen settings with previews:** Live comparison previews on the top screen while browsing themed settings tabs in light or dark mode below.
 - **Clamshell sleep mode:** Automatically pauses, saves, and drops to 0 Hz when closing the lid on dual-screen devices, with Pause, Instant Resume, and Off options.
-- **Console Edition & Classic menus:** Use controller-friendly Legacy4J Console Edition layouts or switch to Classic Crafting and Classic Inventory with a virtual mouse cursor.
+- **Console Edition & Classic menus:** Use controller-friendly Legacy4J layouts across inventory, crafting, statistics, advancements, and world options with a virtual mouse cursor.
 - **Fast crafting & smart sorting:** Hold to craft or trade rapidly, with craftable recipes and affordable villager trades sorted to the far left.
-- **Customizable hotbar & handheld scaling:** Place the hotbar at the bottom, top of the lower screen, or classic top screen, with clean bottom-screen scaling on Retroid Pocket Duo and AYN Thor.
+- **Customizable hotbar & handheld scaling:** Place the hotbar at the bottom, top of the lower screen, or classic top screen, with clean scaling on Retroid Pocket Duo and AYN Thor.
 - **Automatic in-game updates:** Checks GitHub Releases for new ShulkDS versions and installs updates directly on your handheld.
 - **Optional Distant Horizons & upscaling:** Built-in LOD distant terrain (off by default in Options > Mods) alongside FSR upscaling and 2x frame generation.
 
@@ -40,8 +49,8 @@ Known issues and planned features have moved to the [ShulkDS Discord](https://sh
 
 ## Install
 
-1. Download **`shulkds-1.0.9-arm64-v8a.apk`** from [Releases](https://github.com/NaiSenshin/ShulkDS/releases/latest).
-   - Updating from `v1.0.0`, `v1.0.1`, or `v1.0.2`: install the new APK right over your current install, or accept the in-game update prompt.
+1. Download **`shulkds-1.1.0-arm64-v8a.apk`** from [Releases](https://github.com/NaiSenshin/ShulkDS/releases/latest).
+   - Updating from `v1.0.x`: install the new APK right over your current install, or accept the in-game update prompt.
    - Updating from an older `0.8.0` test build: uninstall `0.8.0` first. Your worlds and settings in `/sdcard/ShulkDS` will stay intact.
 2. Open ShulkDS, allow storage access if prompted, and sign in with a Microsoft account that owns *Minecraft: Java Edition* so it can download your game files.
 
@@ -55,7 +64,7 @@ cd ShulkDS
 python3 packaging/android/build_apk.py --profile fast
 ```
 
-The built APK outputs to `target/android/shulkds-1.0.3-arm64-v8a.apk`. No Minecraft `.jar` files, assets, or prepared resources are committed or packaged.
+The built APK outputs to `target/android/shulkds-1.1.0-arm64-v8a.apk`. No Minecraft `.jar` files, assets, or prepared resources are committed or packaged.
 
 ## License & Attribution
 
