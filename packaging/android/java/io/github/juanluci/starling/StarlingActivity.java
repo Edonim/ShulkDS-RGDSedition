@@ -235,6 +235,25 @@ public class StarlingActivity extends NativeActivity {
         });
     }
 
+    // RG DS: the game draws on the upper screen's surface, not on this window's.
+    @Override public void surfaceCreated(android.view.SurfaceHolder holder) {}
+    @Override public void surfaceChanged(android.view.SurfaceHolder holder, int f, int w, int h) {}
+    @Override public void surfaceRedrawNeeded(android.view.SurfaceHolder holder) {}
+    @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) {}
+
+    void gameSurfaceCreated(android.view.SurfaceHolder holder) {
+        super.surfaceCreated(holder);
+    }
+
+    void gameSurfaceChanged(android.view.SurfaceHolder holder, int format, int w, int h) {
+        super.surfaceChanged(holder, format, w, h);
+        super.surfaceRedrawNeeded(holder);
+    }
+
+    void gameSurfaceDestroyed(android.view.SurfaceHolder holder) {
+        super.surfaceDestroyed(holder);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         StartupRecovery.begin(this);
