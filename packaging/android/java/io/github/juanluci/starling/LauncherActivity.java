@@ -37,6 +37,15 @@ public final class LauncherActivity extends Activity {
         super.onCreate(savedInstanceState);
         Intent intent = getIntent();
         final int after = intent == null ? 0 : intent.getIntExtra(AFTER, 0);
+        // Long-press shortcut: swap which screen gets the 3D view.
+        if (intent != null && SWAP.equals(intent.getAction())) {
+            boolean on = !swapped();
+            getSharedPreferences("rgds", MODE_PRIVATE).edit().putBoolean("swap", on).commit();
+            android.widget.Toast.makeText(this, on ? "3D view on the top screen (RG DS)"
+                    : "3D view on the primary screen", android.widget.Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         Uri file = handedFile(intent);
         if (after != 0) {
             showRestarting();
@@ -81,11 +90,33 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    static final String SWAP = "io.github.juanluci.starling.SWAP_SCREENS";
+
+    private boolean swapped() {
+        return getSharedPreferences("rgds", MODE_PRIVATE).getBoolean("swap", true);
+    }
+
+    /** When swapped, the game starts on the second display; the panels then take the first. */
+    private Bundle gameOptions() {
+        if (!swapped()) {
+            return null;
+        }
+        android.hardware.display.DisplayManager displays =
+                (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
+        for (android.view.Display d : displays.getDisplays()) {
+            if (d.getDisplayId() != android.view.Display.DEFAULT_DISPLAY) {
+                return android.app.ActivityOptions.makeBasic()
+                        .setLaunchDisplayId(d.getDisplayId()).toBundle();
+            }
+        }
+        return null;
+    }
+
     private void play() {
         // The game's own task (singleTask): it stays in the recents, this one does not.
         Intent game = new Intent(this, GameActivity.class);
         game.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(game);
+        startActivity(game, gameOptions());
         finish();
         // Straight into the game's black first frame, no window animation between.
         overridePendingTransition(0, 0);
