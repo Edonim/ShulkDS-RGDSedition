@@ -9,7 +9,7 @@ jobs:
         with: { distribution: temurin, java-version: '25' }
       - name: Apply RG DS patch
         run: |
-          git apply rgds.patch
+          git apply --reverse --check rgds.patch && echo "RG DS patch already present" || git apply rgds.patch
           sed -i "s#\[\"NaiSenshin/ShulkDS\"\]#[\"$GITHUB_REPOSITORY\"]#" crates/horizon-client/src/starling_releases.rs
       - name: Toolchain
         run: |
