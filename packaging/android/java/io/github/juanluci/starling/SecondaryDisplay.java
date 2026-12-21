@@ -1,6 +1,7 @@
 package io.github.juanluci.starling;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.app.Presentation;
 import android.content.Context;
 import android.graphics.Color;
@@ -54,6 +55,8 @@ public final class SecondaryDisplay {
     private boolean resumed;
     private boolean sleeping;
     private BottomPresentation presentation;
+    /** RG DS: the 3D view, on the second (upper) screen; the panels stay on the primary one. */
+    private Presentation gameView;
     private int currentDisplayId = Display.INVALID_DISPLAY;
 
     private final DisplayManager.DisplayListener displayListener =
@@ -212,6 +215,8 @@ public final class SecondaryDisplay {
         dismissCurrent();
         try {
             BottomPresentation next = new BottomPresentation(activity, activity, target);
+            gameView = gamePresentation(target);
+            gameView.show();
             next.show();
             presentation = next;
             currentDisplayId = target.getDisplayId();
@@ -224,10 +229,41 @@ public final class SecondaryDisplay {
         }
     }
 
+    private Presentation gamePresentation(Display target) {
+        Presentation top = new Presentation(activity, target,
+                android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        Window win = top.getWindow();
+        win.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        android.view.SurfaceView view = new android.view.SurfaceView(top.getContext());
+        final StarlingActivity game = (StarlingActivity) activity;
+        view.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) {
+                game.gameSurfaceCreated(h);
+            }
+            @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int ht) {
+                game.gameSurfaceChanged(h, format, w, ht);
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder h) {
+                game.gameSurfaceDestroyed(h);
+            }
+        });
+        top.setContentView(view);
+        return top;
+    }
+
     private void dismissCurrent() {
         BottomPresentation old = presentation;
         presentation = null;
         currentDisplayId = Display.INVALID_DISPLAY;
+        Presentation top = gameView;
+        gameView = null;
+        if (top != null) {
+            top.dismiss();
+        }
         if (old != null) {
             try {
                 old.hideTextMirror(true);
@@ -242,7 +278,7 @@ public final class SecondaryDisplay {
         }
     }
 
-    private static final class BottomPresentation extends Presentation
+    private static final class BottomPresentation extends Dialog
             implements SurfaceHolder.Callback, View.OnTouchListener {
         private final Activity ownerActivity;
         private SurfaceView surfaceView;
@@ -254,7 +290,7 @@ public final class SecondaryDisplay {
         private float bestRefreshRate = 0f;
 
         BottomPresentation(Activity ownerActivity, Context outerContext, Display display) {
-            super(outerContext, display, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            super(outerContext, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
             this.ownerActivity = ownerActivity;
         }
 
@@ -446,7 +482,7 @@ public final class SecondaryDisplay {
             if (win == null || Build.VERSION.SDK_INT < 23) {
                 return;
             }
-            Display display = getDisplay();
+            Display display = ownerActivity.getWindowManager().getDefaultDisplay();
             if (display == null) {
                 return;
             }
