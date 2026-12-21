@@ -187,7 +187,7 @@ public final class SecondaryDisplay {
             return false;
         }
         int id = d.getDisplayId();
-        if (id == Display.DEFAULT_DISPLAY || id == primaryId) {
+        if (id == primaryId) {
             return false;
         }
         return d.getState() != Display.STATE_OFF;
