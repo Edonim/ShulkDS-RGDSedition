@@ -27,7 +27,6 @@ ShulkDS is a dual-screen Android fork of [Horizon](https://github.com/horizon-ru
   &nbsp;&nbsp;
   <img src="packaging/screenshots/options_quality.png" alt="ShulkDS split-screen options with live preview" width="290">
   &nbsp;&nbsp;
-  <img src="packaging/screenshots/main_menu_dark.png" alt="ShulkDS dark mode main menu" width="290">
 </p>
 
 ## Highlights
