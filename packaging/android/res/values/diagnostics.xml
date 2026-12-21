@@ -11,4 +11,5 @@
     <string name="diagnostics_failed">Diagnostic operation failed: %1$s</string>
     <string name="diagnostics_no_report">Export a report first.</string>
     <string name="diagnostics_close">Close</string>
+    <string name="swap_title">Swap screens</string>
 </resources>
