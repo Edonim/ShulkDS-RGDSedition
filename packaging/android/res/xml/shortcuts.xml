@@ -4,4 +4,9 @@
         <intent android:action="android.intent.action.VIEW" android:targetPackage="@APPLICATION_ID@"
             android:targetClass="io.github.juanluci.starling.DiagnosticsActivity" />
     </shortcut>
+    <shortcut android:shortcutId="swap" android:enabled="true"
+        android:shortcutShortLabel="@string/swap_title" android:icon="@android:drawable/ic_menu_rotate">
+        <intent android:action="io.github.juanluci.starling.SWAP_SCREENS" android:targetPackage="@APPLICATION_ID@"
+            android:targetClass="io.github.juanluci.starling.LauncherActivity" />
+    </shortcut>
 </shortcuts>
