@@ -566,7 +566,10 @@ impl Game<'_> {
                 };
                 (out, keyboard.signature() != before)
             };
+            let mut close_and_back = false;
             if let Some(out) = out {
+                close_and_back =
+                    shulkds && button == Button::East && matches!(out, osk::Output::Close);
                 if shulkds {
                     if matches!(out, osk::Output::Close) {
                         self.audio.play_ui_back();
@@ -578,18 +581,22 @@ impl Game<'_> {
             } else if shulkds && moved {
                 self.audio.play_ui_focus();
             }
-            if matches!(
-                button,
-                Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
-            ) || (shulkds
-                && matches!(
+            if close_and_back {
+                self.pad.menu.repeat = None;
+            } else {
+                if matches!(
                     button,
-                    Button::West | Button::LeftBumper | Button::RightBumper
-                ))
-            {
-                self.pad.menu.repeat = Some((button, Instant::now(), false));
+                    Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+                ) || (shulkds
+                    && matches!(
+                        button,
+                        Button::West | Button::LeftBumper | Button::RightBumper
+                    ))
+                {
+                    self.pad.menu.repeat = Some((button, Instant::now(), false));
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         if button == Button::South
             && self.shulkds.config.enabled
@@ -603,7 +610,34 @@ impl Game<'_> {
             let _ = self.pad_catalog_back();
             return Ok(());
         }
+        if self.shulkds_options_split_active() && self.shulkds_options_pad_button(button) {
+            if matches!(
+                button,
+                Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+            ) {
+                self.pad.menu.repeats = 0;
+                self.pad.menu.repeat = Some((button, Instant::now(), false));
+            }
+            return Ok(());
+        }
         if self.shulkds_title_split_mode() && self.shulkds_title_pad_button(event_loop, button)? {
+            if matches!(
+                button,
+                Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+            ) {
+                self.pad.menu.repeats = 0;
+                self.pad.menu.repeat = Some((button, Instant::now(), false));
+            }
+            return Ok(());
+        }
+        if self.pad_stats_button(button) || self.pad_advancements_button(button) {
+            if matches!(
+                button,
+                Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+            ) {
+                self.pad.menu.repeats = 0;
+                self.pad.menu.repeat = Some((button, Instant::now(), false));
+            }
             return Ok(());
         }
         if self.pad_legacy_crafting_active() && self.pad_legacy_crafting_button(button) {
@@ -624,6 +658,10 @@ impl Game<'_> {
         }
         match button {
             Button::East => {
+                if self.shulkds.config.enabled {
+                    let _ = self.dismiss_soft_keyboard();
+                    return self.pad_back();
+                }
                 let keep_screen = !matches!(self.screen, Screen::Chat)
                     && self.sign_edit.is_none()
                     && self.book.is_none()
@@ -774,11 +812,17 @@ impl Game<'_> {
             self.ui.options.split_setup.pad_button(button);
             return;
         }
+        if self.shulkds_options_split_active() && self.shulkds_options_pad_button(button) {
+            return;
+        }
         if self.shulkds_title_split_mode()
             && self
                 .shulkds_title_pad_button(event_loop, button)
                 .unwrap_or(false)
         {
+            return;
+        }
+        if self.pad_stats_button(button) || self.pad_advancements_button(button) {
             return;
         }
         if self.pad_legacy_crafting_active() && self.pad_legacy_crafting_button(button) {
@@ -1055,6 +1099,7 @@ impl Game<'_> {
             && self.pad.menu.pos.is_none()
             && self.pad.menu.open_polls >= 1
             && !self.pad_legacy_crafting_active()
+            && !self.shulkds_options_split_active()
             && !self.shulkds_title_split_mode()
         {
             self.pad_take_pointer(event_loop);
@@ -1077,6 +1122,7 @@ impl Game<'_> {
         if focusing
             || self.pad.menu.osk.is_some()
             || self.pad_legacy_crafting_active()
+            || self.shulkds_options_split_active()
             || self.shulkds_title_split_mode()
         {
             // The stick steps like the D-pad.
@@ -1090,7 +1136,10 @@ impl Game<'_> {
                 }
                 self.pad.menu.stick = dir;
                 if let Some(button) = dir {
-                    if self.pad.menu.pos.is_none() && self.pad.menu.osk.is_none() {
+                    let direct_step = self.pad.menu.osk.is_some()
+                        || self.shulkds_options_split_active()
+                        || self.shulkds_title_split_mode();
+                    if self.pad.menu.pos.is_none() && !direct_step {
                         self.pad_take_pointer(event_loop);
                     } else {
                         self.pad.menu.repeats = 0;
@@ -1913,7 +1962,10 @@ impl Game<'_> {
             ui.finish();
             return;
         }
-        if self.pad_legacy_crafting_active() || self.shulkds_title_split_mode() {
+        if self.pad_legacy_crafting_active()
+            || self.shulkds_title_split_mode()
+            || self.shulkds_options_split_active()
+        {
             return;
         }
         let Some((x, y)) = self.pad.menu.pos else {

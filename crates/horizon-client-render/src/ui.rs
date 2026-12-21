@@ -279,7 +279,8 @@ pub fn nine_slice(
     h: f32,
     color: u32,
 ) {
-    if let Some(r) = atlas.sprites.get(sprite) {
+    let (draw_name, color) = crate::hud::dark_mode_sprite(sprite, color);
+    if let Some(r) = atlas.sprites.get(draw_name) {
         draw_nine_slice(batch, *r, scaling(sprite, r), [x, y, w, h], color);
     }
 }
@@ -298,7 +299,8 @@ pub fn nine_slice_scaled(
     h: f32,
     color: u32,
 ) {
-    if let Some(r) = atlas.sprites.get(sprite) {
+    let (draw_name, color) = crate::hud::dark_mode_sprite(sprite, color);
+    if let Some(r) = atlas.sprites.get(draw_name) {
         draw_nine_slice(
             batch,
             *r,
@@ -326,7 +328,8 @@ pub fn blit_sprite(
     h: f32,
     color: u32,
 ) {
-    if let Some(r) = atlas.sprites.get(sprite) {
+    let (draw_name, color) = crate::hud::dark_mode_sprite(sprite, color);
+    if let Some(r) = atlas.sprites.get(draw_name) {
         draw_sprite(batch, *r, nine_slice_metadata(sprite), [x, y, w, h], color);
     }
 }
@@ -1837,6 +1840,91 @@ impl EditBox {
             .collect();
         self.text_x() + atlas.font.width(&shown)
     }
+}
+
+/// Draws a ShulkDS beveled Legacy4J outer panel, recessed well, and dark stone card
+/// tightly wrapping `content_top..content_bottom` for centered dialogs of width `card_w`.
+/// Returns `true` if themed assets are present and the panel (plus optional title) was drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn shulkds_dialog_panel(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    w: f32,
+    h: f32,
+    title: Option<&str>,
+    content_top: f32,
+    content_bottom: f32,
+    card_w: f32,
+) -> bool {
+    if !crate::hud::shulkds_ui_active() || !atlas.sprites.contains_key("legacy/tiles/panel") {
+        return false;
+    }
+    let rgba = |r: u8, g: u8, b: u8, a: u8| u32::from_le_bytes([r, g, b, a]);
+    batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 128));
+    let cw = card_w.min(w - 8.0).max(160.0);
+    let has_title = title.is_some();
+    let header_h = if has_title { 24.0 } else { 8.0 };
+    let sy = (content_top - 10.0).max(if has_title { 32.0 } else { 14.0 });
+    let desired_bottom = content_bottom + 8.0;
+    let ry = sy - 6.0;
+    let card_y = (ry - header_h).max(2.0);
+    let card_h = (desired_bottom + 14.0 - card_y)
+        .min(h - card_y - 2.0)
+        .max(60.0);
+    let rh = ((card_y + card_h - 8.0) - ry).max(36.0);
+    let sh = (rh - 12.0).max(24.0);
+    let ox = ((w.ceil() * 0.5).floor() - cw * 0.5).floor();
+    nine_slice_scaled(
+        batch,
+        atlas,
+        "legacy/tiles/panel",
+        24,
+        24,
+        [8; 4],
+        ox,
+        card_y,
+        cw,
+        card_h,
+        u32::MAX,
+    );
+    let pad = 8.0;
+    let ix = ox + pad;
+    let iw = cw - pad * 2.0;
+    if atlas.sprites.contains_key("legacy/tiles/panel_recess") {
+        nine_slice_scaled(
+            batch,
+            atlas,
+            "legacy/tiles/panel_recess",
+            24,
+            24,
+            [8; 4],
+            ix,
+            ry,
+            iw,
+            rh,
+            u32::MAX,
+        );
+    }
+    let (sx, sw) = (ix + 6.0, iw - 12.0);
+    let border = rgba(22, 22, 24, 255);
+    batch.fill(atlas, sx, sy, sw, sh, rgba(42, 42, 46, 255));
+    batch.fill(atlas, sx, sy, sw, 1.0, border);
+    batch.fill(atlas, sx, sy + sh - 1.0, sw, 1.0, border);
+    batch.fill(atlas, sx, sy, 1.0, sh, border);
+    batch.fill(atlas, sx + sw - 1.0, sy, 1.0, sh, border);
+    if let Some(title_str) = title {
+        let tw = HudBatch::text_width(atlas, title_str);
+        let title_y = card_y + ((ry - card_y - 9.0) * 0.5).floor().max(6.0);
+        batch.text(
+            atlas,
+            title_str,
+            ((w.ceil() * 0.5).floor() - tw * 0.5).floor(),
+            title_y,
+            rgba(52, 52, 56, 255),
+            false,
+        );
+    }
+    true
 }
 
 #[cfg(test)]

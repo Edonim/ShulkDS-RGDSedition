@@ -12,8 +12,10 @@ use horizon_world::datafix::world_upgrader::{self, WorldUpgrader};
 use std::path::{Path, PathBuf};
 use std::{
     cell::{Cell, RefCell},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
 };
+
+static LAST_PREVIEW_UPLOAD: Mutex<Option<(u64, PathBuf)>> = Mutex::new(None);
 
 mod account;
 mod buffet;
@@ -445,6 +447,8 @@ pub struct Title {
     /// EditWorldScreen's and WorldOpenFlows' `SystemToast` and its slide.
     toast: Option<(crate::toasts::Slide, WorldToast)>,
     icons: RefCell<std::collections::HashMap<PathBuf, (std::time::SystemTime, Option<Vec<u8>>)>>,
+    world_previews:
+        RefCell<std::collections::HashMap<PathBuf, (std::time::SystemTime, Option<Vec<u8>>)>>,
     splash: Option<String>,
     /// `SplashManager.getSplash` rolled the player's own name instead of a list entry.
     splash_you: bool,
@@ -751,11 +755,22 @@ impl Title {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .subsec_nanos() as usize;
-        let splash_you = rolls_user_splash(
-            &splashes,
-            (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((seed as u64) >> 7),
-            (today.month(), today.day()),
-        );
+        let custom_splash = (seed as u64)
+            .wrapping_mul(0x517C_C1B7_2722_0A95)
+            .rotate_left(17)
+            % 20
+            == 0;
+        let splash_you = !custom_splash
+            && rolls_user_splash(
+                &splashes,
+                (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((seed as u64) >> 7),
+                (today.month(), today.day()),
+            );
+        let splash = if custom_splash {
+            Some("RIP ONYX <3".to_owned())
+        } else {
+            choose_splash(&splashes, seed, (today.month(), today.day()))
+        };
         let mode = Mode::Main;
         let now = std::time::Instant::now();
         Self {
@@ -787,7 +802,8 @@ impl Title {
             open_request: None,
             toast: None,
             icons: RefCell::new(std::collections::HashMap::new()),
-            splash: choose_splash(&splashes, seed, (today.month(), today.day())),
+            world_previews: RefCell::new(std::collections::HashMap::new()),
+            splash,
             splash_you,
             recent: std::cell::RefCell::new(None),
             rules: RefCell::new(None),
@@ -1628,7 +1644,7 @@ impl Title {
     pub fn recent_worlds(&self) -> Vec<WorldEntry> {
         let mut recent = self.recent.borrow_mut();
         match &*recent {
-            Some((at, worlds)) if at.elapsed().as_secs() < 2 => worlds.clone(),
+            Some((at, worlds)) if at.elapsed().as_secs() < 60 => worlds.clone(),
             _ => {
                 let worlds = list_worlds(&self.saves);
                 *recent = Some((std::time::Instant::now(), worlds.clone()));
@@ -2721,9 +2737,13 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     "'%s' will be lost forever! (A long time!)",
                     &[&world.name],
                 );
-                let lines = wrapped(atlas, &message, w - 50.0);
+                let themed = crate::hud::shulkds_ui_active()
+                    && atlas.sprites.contains_key("legacy/tiles/panel");
+                let lines = wrapped(atlas, &message, if themed { 312.0 } else { w - 50.0 });
                 self.message_lines.set(lines.len());
                 let top = confirm_top(h, lines.len());
+                let btn_bottom = top + 41.0 + lines.len() as f32 * 9.0 + 20.0;
+                crate::ui::shulkds_dialog_panel(batch, atlas, w, h, None, top, btn_bottom, 344.0);
                 centered(
                     atlas,
                     batch,
@@ -2767,6 +2787,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 self.message_lines.set(message.len() + issues.len());
                 let row = recover_buttons_top(h, message.len() + issues.len());
                 let top = row - 8.0 - 8.0 - (message.len() + issues.len()) as f32 * 9.0 - 8.0 - 9.0;
+                crate::ui::shulkds_dialog_panel(batch, atlas, w, h, None, top, row + 20.0, 380.0);
                 let center =
                     |text: &Text| (w / 2.0).floor() - (atlas.font.width_text(text) / 2.0).floor();
                 batch.text_styled(atlas, &title, center(&title), top, u32::MAX, true);
@@ -2797,7 +2818,9 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         "Failed to recover from previous state.",
                     )
                 };
-                let lines = wrapped(atlas, &message, w - 50.0);
+                let themed = crate::hud::shulkds_ui_active()
+                    && atlas.sprites.contains_key("legacy/tiles/panel");
+                let lines = wrapped(atlas, &message, if themed { 312.0 } else { w - 50.0 });
                 self.message_lines.set(lines.len());
                 // ConfirmScreen centres its column; AlertScreen puts the title at 70, the text at 90.
                 let (top, text_top) = if *success {
@@ -2806,6 +2829,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 } else {
                     (70.0, 90.0)
                 };
+                crate::ui::shulkds_dialog_panel(
+                    batch,
+                    atlas,
+                    w,
+                    h,
+                    None,
+                    top,
+                    text_top + lines.len() as f32 * 9.0 + 44.0,
+                    344.0,
+                );
                 centered(atlas, batch, &title, top, u32::MAX);
                 for (i, line) in lines.iter().enumerate() {
                     centered(atlas, batch, line, text_top + i as f32 * 9.0, u32::MAX);
@@ -2866,6 +2899,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 let lines = wrapped(atlas, &warning, w - 50.0);
                 self.message_lines.set(lines.len());
                 // BackupConfirmScreen.extractRenderState: the title at 50, the text from 70.
+                crate::ui::shulkds_dialog_panel(
+                    batch,
+                    atlas,
+                    w,
+                    h,
+                    None,
+                    50.0,
+                    126.0 + (lines.len() as f32 + 1.0) * 9.0 + 20.0,
+                    360.0,
+                );
                 centered(atlas, batch, &question, 50.0, color);
                 for (i, line) in lines.iter().enumerate() {
                     centered(atlas, batch, line, 70.0 + i as f32 * 9.0, u32::MAX);
@@ -2879,6 +2922,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 );
                 let lines = wrapped(atlas, &description, w - 50.0);
                 self.message_lines.set(lines.len());
+                crate::ui::shulkds_dialog_panel(
+                    batch,
+                    atlas,
+                    w,
+                    h,
+                    None,
+                    50.0,
+                    126.0 + (lines.len() as f32 + 1.0) * 9.0 + 20.0,
+                    360.0,
+                );
                 centered(
                     atlas,
                     batch,
@@ -2914,6 +2967,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             }
             Mode::Optimize { world } => {
                 crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                crate::ui::shulkds_dialog_panel(batch, atlas, w, h, None, 50.0, h - 24.0, 344.0);
                 self.draw_optimize(atlas, batch, w, h, &world.name);
             }
             Mode::LowDiskSpace { .. } => {
@@ -2922,9 +2976,21 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     "selectWorld.warning.lowDiskSpace.description",
                     "There is not much space left on your device.\nRunning out of disk space while in game can lead to your world being damaged.",
                 );
-                let lines = wrapped(atlas, &message, w - 50.0);
+                let themed = crate::hud::shulkds_ui_active()
+                    && atlas.sprites.contains_key("legacy/tiles/panel");
+                let lines = wrapped(atlas, &message, if themed { 312.0 } else { w - 50.0 });
                 self.message_lines.set(lines.len());
                 let top = confirm_top(h, lines.len());
+                crate::ui::shulkds_dialog_panel(
+                    batch,
+                    atlas,
+                    w,
+                    h,
+                    None,
+                    top,
+                    top + 41.0 + lines.len() as f32 * 9.0 + 20.0,
+                    344.0,
+                );
                 // ChatFormatting.RED.
                 centered(
                     atlas,
@@ -2943,6 +3009,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             Mode::Backup { .. } => {
                 self.backup_shown.set(true);
                 crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                crate::ui::shulkds_dialog_panel(batch, atlas, w, h, None, 72.0, 178.0, 390.0);
                 centered(
                     atlas,
                     batch,
@@ -2999,6 +3066,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         u32::MAX,
                     )
                 };
+                crate::ui::shulkds_dialog_panel(
+                    batch,
+                    atlas,
+                    w,
+                    h,
+                    None,
+                    top,
+                    text_top + lines.len() as f32 * 9.0 + 44.0,
+                    360.0,
+                );
                 centered(atlas, batch, &lang::get_or(key, fallback), top, color);
                 for (i, line) in lines.iter().enumerate() {
                     centered(atlas, batch, line, text_top + i as f32 * 9.0, u32::MAX);
@@ -3667,6 +3744,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     self.return_to_list(Some(&world.folder));
                 } else if id == 30 {
                     self.icons.borrow_mut().clear();
+                    self.world_previews.borrow_mut().clear();
+                    *LAST_PREVIEW_UPLOAD
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 }
                 Action::None
             }
@@ -4755,8 +4836,310 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         }
     }
 
+    /// Draws the world's saved widescreen ShulkDS preview (`shulkds_preview.png`)
+    /// into `[x, y, w, h]`. Returns `false` if no widescreen preview exists yet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_world_preview_at(
+        &self,
+        atlas: &HudAtlas,
+        batch: &mut HudBatch,
+        world: &WorldEntry,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) -> bool {
+        let path = self
+            .saves
+            .join(&world.folder)
+            .join(crate::hud::SHULKDS_WORLD_PREVIEW_FILE);
+        let mut previews = self.world_previews.borrow_mut();
+        let pixels = if let Some((_, cached)) = previews.get(&path) {
+            cached.as_ref()
+        } else {
+            let decoded = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|modified| {
+                    crate::hud::decode(&path)
+                        .ok()
+                        .filter(|(pw, ph, _)| {
+                            *pw == crate::hud::SHULKDS_WORLD_PREVIEW_W
+                                && *ph == crate::hud::SHULKDS_WORLD_PREVIEW_H
+                        })
+                        .map(|(_, _, p)| (modified, p))
+                });
+            let entry = match decoded {
+                Some((modified, p)) => (modified, Some(p)),
+                None => (std::time::UNIX_EPOCH, None),
+            };
+            previews.insert(path.clone(), entry);
+            previews.get(&path).and_then(|(_, p)| p.as_ref())
+        };
+        let sprite = crate::hud::SHULKDS_WORLD_PREVIEW_SPRITE;
+        if let Some(pixels) = pixels
+            && let Some(rect) = atlas.sprites.get(sprite)
+        {
+            let mut last = LAST_PREVIEW_UPLOAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let key = (atlas.revision, path.clone());
+            if last.as_ref() != Some(&key) {
+                batch.patches.push(crate::font::Patch {
+                    x: (rect.u0 * atlas.width as f32).round() as u32,
+                    y: (rect.v0 * atlas.height as f32).round() as u32,
+                    width: crate::hud::SHULKDS_WORLD_PREVIEW_W,
+                    height: crate::hud::SHULKDS_WORLD_PREVIEW_H,
+                    rgba: pixels.clone(),
+                });
+                *last = Some(key);
+            }
+            drop(last);
+            batch.sprite_scaled(atlas, sprite, x, y, w, h, u32::MAX);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn has_world_icon_or_preview(&self, folder: &str) -> bool {
+        let dir = self.saves.join(folder);
+        let preview = dir.join(crate::hud::SHULKDS_WORLD_PREVIEW_FILE);
+        if let Some((_, cached)) = self.world_previews.borrow().get(&preview)
+            && cached.is_some()
+        {
+            return true;
+        }
+        let icon = dir.join("icon.png");
+        if self.icons.borrow().contains_key(&icon) {
+            return true;
+        }
+        false
+    }
+
+    /// Executes an Edit World button action (`30..=36`) from the ShulkDS dual-screen UI.
+    pub fn shulkds_edit_button(&mut self, id: u8) {
+        let (world, name) = match &self.mode {
+            Mode::Edit { world, name, .. } => (world.clone(), name.clone()),
+            _ => return,
+        };
+        let result = match id {
+            30 => {
+                let dir = self.saves.join(&world.folder);
+                let mut res = Ok(());
+                if dir.join("icon.png").is_file() {
+                    res = world_management::reset_icon(&self.saves, &world.folder);
+                } else {
+                    let _ = std::fs::remove_file(dir.join(crate::hud::SHULKDS_WORLD_PREVIEW_FILE));
+                }
+                res
+            }
+            31 => world_management::open_folder(&self.saves.join(&world.folder)),
+            32 => {
+                self.start_backup(world);
+                return;
+            }
+            33 => world_management::open_folder(&world_management::backups_path(&self.saves)),
+            34 => {
+                self.mode = Mode::OptimizeConfirm {
+                    world,
+                    name,
+                    erase_cache: false,
+                };
+                return;
+            }
+            35 => world_management::rename(&self.saves, &world.folder, &name),
+            36 => {
+                self.return_to_list(Some(&world.folder));
+                return;
+            }
+            37 => {
+                let copy_name = format!("{} (Copy)", name.trim());
+                let new_folder = self.target_folder(&copy_name);
+                let src = self.saves.join(&world.folder);
+                let dst = self.saves.join(&new_folder);
+                fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+                    std::fs::create_dir_all(dst)?;
+                    for entry in std::fs::read_dir(src)? {
+                        let entry = entry?;
+                        let fname = entry.file_name();
+                        if fname == "session.lock" {
+                            continue;
+                        }
+                        let ty = entry.file_type()?;
+                        let to = dst.join(&fname);
+                        if ty.is_dir() {
+                            copy_dir_all(&entry.path(), &to)?;
+                        } else if ty.is_file() {
+                            std::fs::copy(entry.path(), to)?;
+                        }
+                    }
+                    Ok(())
+                }
+                match copy_dir_all(&src, &dst) {
+                    Ok(()) => {
+                        let _ = world_management::rename(&self.saves, &new_folder, &copy_name);
+                        self.worlds_changed();
+                        self.return_to_list(Some(&new_folder));
+                        return;
+                    }
+                    Err(e) => Err(format!("Could not copy world: {e}").into()),
+                }
+            }
+            38 => {
+                self.mode = Mode::Delete { world };
+                return;
+            }
+            _ => return,
+        };
+        if let Err(error) = result {
+            self.failed(error);
+        } else if id == 35 {
+            self.return_to_list(Some(&world.folder));
+        } else if id == 30 {
+            self.icons.borrow_mut().clear();
+            self.world_previews.borrow_mut().clear();
+            *LAST_PREVIEW_UPLOAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
     pub fn world_count_cached(&self) -> usize {
         self.recent_worlds().len()
+    }
+
+    /// Lightweight in-memory signature of title screen state so the bottom
+    /// display redraws immediately on selection, focus, or mode changes.
+    pub fn bottom_state_sig(&self) -> u64 {
+        fn mix_bytes(h: &mut u64, bytes: &[u8]) {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        mix_bytes(
+            &mut h,
+            &self.focused_button.unwrap_or(u8::MAX).to_le_bytes(),
+        );
+        match &self.mode {
+            Mode::Main => mix_bytes(&mut h, &[0]),
+            Mode::Select { worlds, selected } => {
+                mix_bytes(&mut h, &[1]);
+                mix_bytes(&mut h, &(worlds.len() as u64).to_le_bytes());
+                mix_bytes(
+                    &mut h,
+                    &(selected.unwrap_or(usize::MAX) as u64).to_le_bytes(),
+                );
+                if let Some(sel) = selected.and_then(|i| worlds.get(i)) {
+                    mix_bytes(&mut h, sel.folder.as_bytes());
+                    mix_bytes(&mut h, sel.name.as_bytes());
+                }
+            }
+            Mode::Create {
+                name,
+                seed,
+                creative,
+                focus,
+                options,
+            } => {
+                mix_bytes(&mut h, &[2, u8::from(*creative), *focus]);
+                mix_bytes(&mut h, name.as_bytes());
+                mix_bytes(&mut h, seed.as_bytes());
+                mix_bytes(
+                    &mut h,
+                    &[
+                        options.tab as u8,
+                        options.difficulty as u8,
+                        options.world_type as u8,
+                        options.commands.map_or(2, u8::from),
+                        u8::from(options.hardcore),
+                        u8::from(options.structures),
+                        u8::from(options.bonus_chest),
+                    ],
+                );
+            }
+            Mode::Edit {
+                world,
+                name,
+                focused,
+            } => {
+                mix_bytes(&mut h, &[3, u8::from(*focused)]);
+                mix_bytes(&mut h, world.folder.as_bytes());
+                mix_bytes(&mut h, name.as_bytes());
+            }
+            Mode::Delete { world } => {
+                mix_bytes(&mut h, &[4]);
+                mix_bytes(&mut h, world.folder.as_bytes());
+            }
+            Mode::MultiplayerWarning { check } => {
+                mix_bytes(&mut h, &[5, u8::from(*check)]);
+            }
+            Mode::Multiplayer(mp) => {
+                mix_bytes(&mut h, &[6]);
+                mix_bytes(&mut h, mp.id().as_bytes());
+                match mp {
+                    crate::multiplayer::Screen::List {
+                        servers, selected, ..
+                    } => {
+                        mix_bytes(&mut h, &(servers.len() as u64).to_le_bytes());
+                        mix_bytes(
+                            &mut h,
+                            &(selected.unwrap_or(usize::MAX) as u64).to_le_bytes(),
+                        );
+                    }
+                    crate::multiplayer::Screen::Edit {
+                        name,
+                        address,
+                        focus,
+                        packs,
+                        ..
+                    } => {
+                        mix_bytes(&mut h, &[*focus, packs.map_or(2, u8::from)]);
+                        mix_bytes(&mut h, name.as_bytes());
+                        mix_bytes(&mut h, address.as_bytes());
+                    }
+                    crate::multiplayer::Screen::Direct { address } => {
+                        mix_bytes(&mut h, address.as_bytes());
+                    }
+                    crate::multiplayer::Screen::Friend { code, relay, focus } => {
+                        mix_bytes(&mut h, &[*focus]);
+                        mix_bytes(&mut h, code.as_bytes());
+                        mix_bytes(&mut h, relay.as_bytes());
+                    }
+                    crate::multiplayer::Screen::ConfirmDelete { name, .. } => {
+                        mix_bytes(&mut h, name.as_bytes());
+                    }
+                    crate::multiplayer::Screen::Disconnected { reason, .. } => {
+                        mix_bytes(&mut h, reason.as_bytes());
+                    }
+                }
+            }
+            Mode::Account(_) => mix_bytes(&mut h, &[7]),
+            Mode::Backup { world }
+            | Mode::BackupBeforeUpgrade { world, .. }
+            | Mode::OptimizeConfirm { world, .. }
+            | Mode::Optimize { world }
+            | Mode::LowDiskSpace { world }
+            | Mode::Recover { world, .. }
+            | Mode::Recovered { world, .. } => {
+                mix_bytes(&mut h, &[8]);
+                mix_bytes(&mut h, world.folder.as_bytes());
+            }
+            Mode::Error { message, .. } => {
+                mix_bytes(&mut h, &[9]);
+                mix_bytes(&mut h, message.as_bytes());
+            }
+            Mode::CreateFlat { name, seed, .. } | Mode::CreateBuffet { name, seed, .. } => {
+                mix_bytes(&mut h, &[10]);
+                mix_bytes(&mut h, name.as_bytes());
+                mix_bytes(&mut h, seed.as_bytes());
+            }
+            Mode::Onboarding(_) => mix_bytes(&mut h, &[11]),
+            Mode::BanNotice(_) => mix_bytes(&mut h, &[12]),
+        }
+        h
     }
 
     pub fn open_multiplayer(&mut self) {

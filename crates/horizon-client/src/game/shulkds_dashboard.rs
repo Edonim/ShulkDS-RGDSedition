@@ -466,13 +466,29 @@ impl Game<'_> {
         highlight: bool,
     ) {
         let a = &self.gui.atlas;
-        let bg = if highlight {
-            rgba(0xA8, 0xA8, 0xA8, 0xFF)
+        let (bg, dark, light) = if horizon_client::hud::shulkds_dark_mode() {
+            let bg = if highlight {
+                rgba(0x48, 0x4B, 0x54, 0xFF)
+            } else {
+                rgba(0x32, 0x33, 0x38, 0xFF)
+            };
+            (
+                bg,
+                rgba(0x18, 0x19, 0x1C, 0xFF),
+                rgba(0x5E, 0x60, 0x68, 0xFF),
+            )
         } else {
-            SLOT_BG
+            let bg = if highlight {
+                rgba(0xA8, 0xA8, 0xA8, 0xFF)
+            } else {
+                SLOT_BG
+            };
+            (
+                bg,
+                rgba(0x37, 0x37, 0x37, 0xFF),
+                rgba(0xFF, 0xFF, 0xFF, 0xFF),
+            )
         };
-        let dark = rgba(0x37, 0x37, 0x37, 0xFF);
-        let light = rgba(0xFF, 0xFF, 0xFF, 0xFF);
         batch.fill(a, x, y, w, h, bg);
         batch.fill(a, x, y, (w - 1.0).max(1.0), 1.0, dark);
         batch.fill(a, x, y, 1.0, (h - 1.0).max(1.0), dark);
@@ -498,6 +514,9 @@ impl Game<'_> {
     /// be carried onto non-inventory pages like Map, Settings, or the Creative catalog.
     pub(super) fn return_shulkds_carried_to_inventory(&mut self) {
         self.shulkds.dashboard.drag_slot = None;
+        self.shulkds.dashboard.drag_origin = None;
+        self.shulkds.dashboard.drag_active = false;
+        self.shulkds.dashboard.drag_right_click = false;
         self.shulkds.dashboard.last_tap_slot = None;
         if self.carried.is_none() {
             return;
@@ -926,6 +945,10 @@ impl Game<'_> {
         batch: &mut HudBatch,
         rect: &ViewportRect,
     ) {
+        if self.shulkds_options_split_active() {
+            self.draw_shulkds_options_bottom(batch, rect);
+            return;
+        }
         if self.shulkds_title_active() {
             self.draw_shulkds_title_bottom(batch, rect);
             return;
@@ -1181,9 +1204,17 @@ impl Game<'_> {
             }
         }
 
-        // 7. Carried item stack following finger/pointer
+        // 7. Carried item stack (or active drag ghost) following finger/pointer
+        let drag_ghost = if self.carried.is_none() && self.shulkds.dashboard.drag_active {
+            self.shulkds
+                .dashboard
+                .drag_slot
+                .and_then(|slot| self.slot_view(slot))
+        } else {
+            None
+        };
         if !self.is_shulkds_paused()
-            && let Some(carried) = self.carried.clone()
+            && let Some(carried) = self.carried.clone().or(drag_ghost)
         {
             let px = self.shulkds.dashboard.pointer_x;
             let py = self.shulkds.dashboard.pointer_y;
@@ -2207,8 +2238,11 @@ impl Game<'_> {
         let (px, py, pw, ph) = (m.player_x, m.player_y, m.player_w, m.player_h);
         {
             let a = &self.gui.atlas;
-            let dark = rgba(55, 55, 55, 255);
-            let light = rgba(255, 255, 255, 255);
+            let (dark, light) = if horizon_client::hud::shulkds_dark_mode() {
+                (rgba(0x18, 0x19, 0x1C, 0xFF), rgba(0x5E, 0x60, 0x68, 0xFF))
+            } else {
+                (rgba(55, 55, 55, 255), rgba(255, 255, 255, 255))
+            };
             batch.fill(a, px, py, pw, 1.0, dark);
             batch.fill(a, px, py, 1.0, ph, dark);
             batch.fill(a, px, py + ph - 1.0, pw, 1.0, light);
@@ -2878,13 +2912,25 @@ impl Game<'_> {
                 u8::from(self.settings.controller.reach_around),
                 self.camera_type as u8,
                 self.settings.extras.shulkds_hotbar as u8,
+                u8::from(self.settings.extras.shulkds_hotbar_drag_only),
                 self.settings.extras.shulkds_lid_sleep as u8,
                 u8::from(self.settings.extras.shulkds_classic_crafting),
                 u8::from(self.settings.extras.shulkds_classic_inventory),
+                u8::from(self.settings.extras.shulkds_dark_mode),
+                self.settings.extras.shulkds_backdrop as u8,
+                u8::from(self.shulkds.dashboard.drag_active),
             ],
+        );
+        mix_bytes(
+            &mut h,
+            &(self.shulkds.dashboard.drag_slot.unwrap_or(usize::MAX) as u64).to_le_bytes(),
         );
         mix_bytes(&mut h, self.dim.id().as_bytes());
         mix_bytes(&mut h, &self.shulkds_update_sig().to_le_bytes());
+        mix_bytes(&mut h, &[u8::from(self.shulkds_options_split_active())]);
+        if self.shulkds_options_split_active() {
+            mix_bytes(&mut h, &self.shulkds_options_bottom_sig().to_le_bytes());
+        }
         mix_opt_stack(&mut h, self.carried.as_ref());
         let active_slot_idx = self.shulkds.dashboard.active_slot.unwrap_or(self.selected);
         let active_slot_stack = self.slot_view(active_slot_idx);
@@ -2910,8 +2956,9 @@ impl Game<'_> {
         if let Some(status) = self.shulkds.dashboard.current_status() {
             mix_bytes(&mut h, status.as_bytes());
         }
-        if self.title.is_some() {
+        if let Some(title) = self.title.as_ref() {
             mix_bytes(&mut h, &self.shulkds_title.hud_signature().to_le_bytes());
+            mix_bytes(&mut h, &title.bottom_state_sig().to_le_bytes());
         }
         if osk_open {
             let osk_sig = self.pad.menu.osk.as_ref().map_or(0, |k| k.signature());
@@ -2980,9 +3027,13 @@ impl Game<'_> {
             .map_or(std::time::Duration::MAX, |t| {
                 now.saturating_duration_since(t)
             });
+        let map_telemetry_dirty = self.title.is_none()
+            && self.shulkds.dashboard.active_tab == DashboardTab::Minimap
+            && telemetry_sig != self.shulkds.dashboard.last_bottom_telemetry_sig;
         let should_present = touch_active
             || h != self.shulkds.dashboard.last_bottom_sig
-            || elapsed >= std::time::Duration::from_millis(33);
+            || (map_telemetry_dirty && elapsed >= std::time::Duration::from_millis(66))
+            || elapsed >= std::time::Duration::from_millis(500);
         if should_present {
             self.shulkds.dashboard.last_bottom_sig = h;
             self.shulkds.dashboard.last_bottom_telemetry_sig = telemetry_sig;
@@ -3035,6 +3086,10 @@ impl Game<'_> {
             }
             return;
         }
+        if self.shulkds_options_split_active() {
+            self.handle_shulkds_options_pointer(norm_x, norm_y, action);
+            return;
+        }
         if self.shulkds_title_active() {
             self.handle_shulkds_title_pointer(norm_x, norm_y, action);
             return;
@@ -3046,6 +3101,9 @@ impl Game<'_> {
             self.shulkds.dashboard.pointer_down = false;
             self.shulkds.dashboard.active_slider = None;
             self.shulkds.dashboard.drag_slot = None;
+            self.shulkds.dashboard.drag_origin = None;
+            self.shulkds.dashboard.drag_active = false;
+            self.shulkds.dashboard.drag_right_click = false;
             return;
         }
         if matches!(action, BottomPointerAction::Move) && !self.shulkds.dashboard.pointer_down {
@@ -3067,19 +3125,36 @@ impl Game<'_> {
                 self.dismiss_soft_keyboard();
                 self.shulkds.dashboard.bottom_focus = false;
                 self.shulkds.dashboard.pointer_down = true;
-                let had_carried = self.carried.is_some();
-                self.shulkds.dashboard.drag_slot = if had_carried {
-                    None
+                let right_click = button == PointerButton::Secondary;
+                self.shulkds.dashboard.drag_slot = None;
+                self.shulkds.dashboard.drag_origin = None;
+                self.shulkds.dashboard.drag_active = false;
+                self.shulkds.dashboard.drag_right_click = false;
+                if self.shulkds.dashboard.active_tab == DashboardTab::Inventory
+                    && self.carried.is_none()
+                    && let Some(src) = self.find_slot_at(pixel_x, pixel_y)
+                    && self.slot_view(src).is_some()
+                {
+                    self.shulkds.dashboard.drag_slot = Some(src);
+                    self.shulkds.dashboard.drag_origin = Some((pixel_x, pixel_y));
+                    self.shulkds.dashboard.drag_right_click = right_click;
                 } else {
-                    self.find_slot_at(pixel_x, pixel_y)
-                };
-                self.handle_bottom_screen_tap(pixel_x, pixel_y, button == PointerButton::Secondary);
+                    self.handle_bottom_screen_tap(pixel_x, pixel_y, right_click);
+                }
             }
             BottomPointerAction::Move => {
                 if self.shulkds.dashboard.map_hold_started.is_some()
                     && !self.is_in_minimap_square(pixel_x, pixel_y, rect.width, rect.height)
                 {
                     self.shulkds.dashboard.map_hold_started = None;
+                }
+                if self.shulkds.dashboard.pointer_down
+                    && self.shulkds.dashboard.drag_slot.is_some()
+                    && !self.shulkds.dashboard.drag_active
+                    && let Some((ox, oy)) = self.shulkds.dashboard.drag_origin
+                    && (pixel_x - ox).hypot(pixel_y - oy) >= 4.0
+                {
+                    self.shulkds.dashboard.drag_active = true;
                 }
                 if self.shulkds.dashboard.pointer_down
                     && let Some(active) = self.shulkds.dashboard.active_slider.clone()
@@ -3109,18 +3184,29 @@ impl Game<'_> {
                     self.audio.play_button_click();
                 }
                 let drag_src = self.shulkds.dashboard.drag_slot.take();
-                // Finger drag-and-drop: releasing over a different slot places/swaps held stack
-                if matches!(button, PointerButton::Primary | PointerButton::Secondary)
-                    && self.carried.is_some()
-                    && let Some(dest) = self.find_slot_at(pixel_x, pixel_y)
-                    && Some(dest) != drag_src
+                let drag_active = std::mem::take(&mut self.shulkds.dashboard.drag_active);
+                self.shulkds.dashboard.drag_origin = None;
+                let drag_right = std::mem::take(&mut self.shulkds.dashboard.drag_right_click);
+                if let Some(src) = drag_src
+                    && matches!(button, PointerButton::Primary | PointerButton::Secondary)
                 {
-                    self.shulkds.dashboard.last_tap_slot = None;
-                    self.handle_slot_click_interact(
-                        dest,
-                        button == PointerButton::Secondary,
-                        false,
-                    );
+                    let right_click = drag_right || button == PointerButton::Secondary;
+                    let dest_opt = self.find_slot_at(pixel_x, pixel_y);
+                    if let Some(dest) = dest_opt
+                        && dest != src
+                    {
+                        self.execute_shulkds_drag_swap(src, dest, right_click);
+                    } else if dest_opt == Some(src) || !drag_active {
+                        if self.shulkds.dashboard.active_tab == DashboardTab::Inventory
+                            && self.settings.extras.shulkds_hotbar_drag_only
+                            && src < 9
+                        {
+                            self.select_dashboard_slot(src);
+                            self.audio.play_button_click();
+                        } else {
+                            self.handle_slot_click_interact(src, right_click, false);
+                        }
+                    }
                 }
             }
             BottomPointerAction::Scroll { delta_y } => {
@@ -3186,7 +3272,9 @@ impl Game<'_> {
             if (0..9).contains(&col) {
                 let slot_idx = col as usize;
                 self.shulkds.dashboard.hotbar_tap_slot = Some(slot_idx);
-                if self.shulkds.dashboard.active_tab == DashboardTab::Inventory {
+                if self.shulkds.dashboard.active_tab == DashboardTab::Inventory
+                    && !self.settings.extras.shulkds_hotbar_drag_only
+                {
                     self.handle_slot_click_interact(slot_idx, right_click, false);
                 } else {
                     self.return_shulkds_carried_to_inventory();
@@ -3374,7 +3462,13 @@ impl Game<'_> {
             for col in 0..9 {
                 let sx = m.bag_x0 + col as f32 * m.slot_size;
                 if lx >= sx && lx <= sx + m.slot_size {
-                    self.handle_slot_click_interact(col, right_click, false);
+                    if self.settings.extras.shulkds_hotbar_drag_only {
+                        self.return_shulkds_carried_to_inventory();
+                        self.select_dashboard_slot(col);
+                        self.audio.play_button_click();
+                    } else {
+                        self.handle_slot_click_interact(col, right_click, false);
+                    }
                     return;
                 }
             }
@@ -3405,6 +3499,46 @@ impl Game<'_> {
             }
         }
         false
+    }
+
+    /// Drag-and-drop between two distinct bottom-screen slots: swaps their contents
+    /// directly without leaving the replaced stack on the cursor.
+    fn execute_shulkds_drag_swap(&mut self, src: usize, dest: usize, right_click: bool) {
+        self.shulkds.dashboard.last_tap_slot = None;
+        if self.settings.extras.shulkds_hotbar_drag_only && dest < 9 {
+            if self.shulkds.dashboard.active_slot != Some(dest) {
+                if let Some(prev) = self.shulkds.dashboard.active_slot {
+                    self.shulkds.dashboard.prev_slot = Some(prev);
+                }
+                self.shulkds.dashboard.active_slot = Some(dest);
+            }
+        } else {
+            self.select_dashboard_slot(dest);
+        }
+        let btn = i32::from(right_click);
+        let input = horizon_client::menu::Input::Pickup;
+        if self.remote.is_some() {
+            if self.screen == super::Screen::Creative {
+                self.menu_click(Some(src), btn, input);
+                self.menu_click(Some(dest), btn, input);
+                if self.carried.is_some() {
+                    self.menu_click(Some(src), btn, input);
+                }
+            } else {
+                let _ = self.remote_menu_ops(&[
+                    (Some(src), btn, input),
+                    (Some(dest), btn, input),
+                    (Some(src), btn, input),
+                ]);
+            }
+            self.audio.play_button_click();
+            return;
+        }
+        self.handle_slot_click_interact(src, right_click, false);
+        self.handle_slot_click_interact(dest, right_click, false);
+        if self.carried.is_some() {
+            self.handle_slot_click_interact(src, right_click, false);
+        }
     }
 
     /// Slot interaction: supports touch Quick-Move mode, double-tap Quick-Move, and server sync.
@@ -4390,7 +4524,7 @@ fn cached_device_hud_status() -> CachedDeviceHud {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((at, cached)) = *guard
-        && at.elapsed() < std::time::Duration::from_secs(3)
+        && at.elapsed() < std::time::Duration::from_secs(15)
     {
         return cached;
     }
@@ -4578,7 +4712,7 @@ impl Game<'_> {
         }
     }
 
-    fn draw_shulkds_bottom_backdrop(&self, batch: &mut HudBatch, rect: &ViewportRect) {
+    pub(super) fn draw_shulkds_bottom_backdrop(&self, batch: &mut HudBatch, rect: &ViewportRect) {
         let (bx, by, bw, bh) = (rect.x, rect.y, rect.width, rect.height);
         let screen_w = batch.width;
         if bx > 0.0 || (bx + bw) < screen_w {
@@ -4601,11 +4735,17 @@ impl Game<'_> {
                 batch.fill(&self.gui.atlas, right_x, by, 1.0, bh, border_color);
             }
         }
-        if self.gui.atlas.sprites.contains_key("block/dirt") {
+        let backdrop = self.settings.extras.shulkds_backdrop.sprite();
+        let sprite = if self.gui.atlas.sprites.contains_key(backdrop) {
+            backdrop
+        } else {
+            "block/dirt"
+        };
+        if self.gui.atlas.sprites.contains_key(sprite) {
             ui::tiled(
                 batch,
                 &self.gui.atlas,
-                "block/dirt",
+                sprite,
                 bx,
                 by,
                 bw,

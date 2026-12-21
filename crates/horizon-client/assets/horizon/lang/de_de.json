@@ -349,5 +349,13 @@
   "horizon.shulkds.hotbar.bottom": "Unten (Unten)",
   "horizon.shulkds.hotbar.top": "Unten (Oben)",
   "horizon.shulkds.hotbar.classic": "Oben (Klassisch)",
-  "horizon.shulkds.check_updates": "Nach Updates suchen"
+  "horizon.shulkds.check_updates": "Nach Updates suchen",
+  "horizon.extras.shulkds_dark_mode": "Dunkelmodus",
+  "horizon.extras.shulkds_dark_mode.tooltip": "Verwendet ein dunkleres Schiefer-Design für ShulkDS-Menüs und -Fenster.",
+  "horizon.extras.shulkds_panorama": "Titel-Panorama",
+  "horizon.extras.shulkds_panorama.tooltip": "Wählt das Hintergrundpanorama hinter dem ShulkDS-Titelbildschirm.",
+  "horizon.extras.shulkds_backdrop": "Menü-Hintergrund",
+  "horizon.extras.shulkds_backdrop.tooltip": "Wählt die Kacheltextur hinter den ShulkDS-Menüs auf dem unteren Bildschirm.",
+  "Zoom": "Zoom",
+  "Renders the world smaller and upscales it with AMD FSR 1.0 (EASU + RCAS).": "Rendert die Welt kleiner und skaliert sie mit AMD FSR 1.0 (EASU + RCAS) hoch."
 }

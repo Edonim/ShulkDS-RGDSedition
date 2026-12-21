@@ -1,19 +1,23 @@
-ShulkDS `1.0.9` updates the app icon, adds the ShulkDS loading screen, and fixes first-launch crashes, FSR sleep crashes, loot chest restocking, and menu outlines.
+ShulkDS `1.1.0` brings dark mode, themed dual-screen menus, title panorama and backdrop pickers, widescreen world exit previews, Play with Friends short invite codes, direct inventory drag-and-drop, and a piston fix.
+
+> **Disclaimer:** Unofficial community port built on Horizon and Starling. You must provide your own legally owned copy of Minecraft: Java Edition.
 
 ## Highlights
 
-- **New ShulkDS App Icon:** Updated the adaptive and legacy launcher icons and splash background color.
-- **ShulkDS Loading Screen & First-Launch Fix:** Added the ShulkDS loading screen logo and waited for world resources to finish loading before entering the title screen so cold first launches no longer crash.
-- **Sleep & Lid-Close Crash Fix with FSR:** Scaled the emulated world viewport to match the offscreen FSR render target so sleeping or closing the lid with FSR enabled no longer crashes.
-- **Village Loot Chest Restock Fix:** Emptying a village or structure loot chest and rejoining the world no longer restocks the chest.
-- **Legacy Tab & Panel Outlines:** Replaced downscaled Legacy4J tab and panel textures with full-resolution sprites and fixed 9-slice scaling across Creative, Crafting, and dashboard menus.
+- **Optional Dark Mode:** Added a dark theme toggle with dedicated dark-mode UI panels, slots, and accents across menus and sub-screens.
+- **Themed Menus and Sub-Screens:** Restyled the menus and sub-screens to match the dual-screen interface.
+- **Title Panorama & Backdrop Pickers:** Added pickers for the title screen panorama with HD panoramas and the bottom-screen backdrop texture.
+- **World Exit Previews:** Saving and quitting a world now captures a widescreen preview image shown in the Singleplayer world list.
+- **Play with Friends & Short Invite Codes:** Added a Play with Friends button and themed menu with short, easy-to-share invite codes and silent invite startup.
+- **Direct Inventory Drag-and-Drop:** Added direct drag-and-drop slot swapping and a drag-only hotbar option.
+- **Piston Fix:** Fixed an issue where block replacement could accidentally break the base of a moving piston.
 
 ## Install
 
-- Accept the in-app update prompt inside ShulkDS, check **Options -> Horizon / ShulkDS -> Check for Updates**, or download **`shulkds-1.0.9-arm64-v8a.apk`** below.
+- Update in-game via **Options -> ShulkDS Settings -> Check for Updates**, or download and install **`shulkds-1.1.0-arm64-v8a.apk`** over an existing ShulkDS release build.
 
 ## SHA-256
 
 ```text
-692a2ca381fb7912d2897bacab6cf81521c22a665bb73c0b222a0b60ea6ecb1e  shulkds-1.0.9-arm64-v8a.apk
+fd102b5bcadc8b43a001eb6ef936b3c9830966e67269639fd18900308b972a04  shulkds-1.1.0-arm64-v8a.apk
 ```

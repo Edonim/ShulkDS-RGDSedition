@@ -1789,7 +1789,7 @@ pub enum Page {
     Music,
 }
 #[derive(Clone, Debug, PartialEq)]
-enum Act {
+pub enum Act {
     DiagnosticsExport,
     DiagnosticsOpen,
     DiagnosticsRecord,
@@ -1868,6 +1868,7 @@ enum Act {
     CopyAgentDetails,
     /// ShulkDS: manually trigger a GitHub release update check.
     CheckUpdates,
+    OpenFriends,
     /// Skin Customization: the next skin of `skins/`, the other model, the system's file picker
     /// (phones), the folder, Ely.by's skins.
     NextSkin,
@@ -2049,6 +2050,7 @@ pub enum Event {
     CopyAgentDetails,
     /// ShulkDS: manually check for app updates on GitHub.
     CheckUpdates,
+    OpenFriends,
     /// The AI Agent page's recording button: start or stop.
     ToggleRecording,
     /// The AI Agent page's export button.
@@ -3442,10 +3444,61 @@ impl OptionsUi {
             }
             Page::Horizon => {
                 // Two to a row, as vanilla's OptionsList.addSmall lays out
-                // buttons; each opens one of Horizon's settings pages.
+                // buttons; ShulkDS's own settings sit at the top of the page.
                 let open =
                     |key: &str, page: Page| button(0.0, 0.0, 150.0, tr(key), Act::Push(page));
-                let mut rows = vec![
+                let mut rows = vec![Row::Header("horizon.extras.header.shulkds")];
+                if self.in_world {
+                    rows.push(Row::Buttons(
+                        button(
+                            0.0,
+                            0.0,
+                            310.0,
+                            tr("horizon.shulkds.play_with_friends"),
+                            Act::OpenFriends,
+                        ),
+                        None,
+                    ));
+                }
+                rows.extend([
+                    Row::Buttons(
+                        self.extra_button(s, crate::extras::Item::ShulkdsDarkMode),
+                        Some(self.extra_button(s, crate::extras::Item::ShulkdsHotbar)),
+                    ),
+                    Row::Buttons(
+                        self.extra_button(s, crate::extras::Item::ShulkdsHotbarDragOnly),
+                        Some(self.extra_button(s, crate::extras::Item::ShulkdsLidSleep)),
+                    ),
+                    Row::Buttons(
+                        self.extra_button(s, crate::extras::Item::ShulkdsClassicCrafting),
+                        Some(self.extra_button(s, crate::extras::Item::ShulkdsClassicInventory)),
+                    ),
+                    Row::Buttons(
+                        self.extra_button(s, crate::extras::Item::ShulkdsAutoUpdates),
+                        Some(self.extra_button(s, crate::extras::Item::ShulkdsPanorama)),
+                    ),
+                ]);
+                if let Some(check_updates) = cfg!(target_os = "android").then(|| {
+                    let btn = button(
+                        0.0,
+                        0.0,
+                        150.0,
+                        tr("horizon.shulkds.check_updates"),
+                        Act::CheckUpdates,
+                    );
+                    if self.in_world { inactive(btn) } else { btn }
+                }) {
+                    rows.push(Row::Buttons(
+                        self.extra_button(s, crate::extras::Item::ShulkdsBackdrop),
+                        Some(check_updates),
+                    ));
+                } else {
+                    rows.push(Row::Buttons(
+                        self.extra_button(s, crate::extras::Item::ShulkdsBackdrop),
+                        None,
+                    ));
+                }
+                rows.extend([
                     Row::Buttons(
                         open("horizon.pages.open.graphics", Page::Graphics),
                         Some(open(
@@ -3489,34 +3542,13 @@ impl OptionsUi {
                             )
                         }
                     },
-                ];
+                ]);
                 if !s.extras.no_ai {
                     rows.push(Row::Buttons(
                         self.extra_button(s, crate::extras::Item::NoAi),
                         None,
                     ));
                 }
-                rows.push(Row::Header("horizon.extras.header.shulkds"));
-                rows.push(Row::Buttons(
-                    self.extra_button(s, crate::extras::Item::ShulkdsHotbar),
-                    Some(self.extra_button(s, crate::extras::Item::ShulkdsClassicCrafting)),
-                ));
-                rows.push(Row::Buttons(
-                    self.extra_button(s, crate::extras::Item::ShulkdsClassicInventory),
-                    Some(self.extra_button(s, crate::extras::Item::ShulkdsAutoUpdates)),
-                ));
-                rows.push(Row::Buttons(
-                    self.extra_button(s, crate::extras::Item::ShulkdsLidSleep),
-                    cfg!(target_os = "android").then(|| {
-                        button(
-                            0.0,
-                            0.0,
-                            150.0,
-                            tr("horizon.shulkds.check_updates"),
-                            Act::CheckUpdates,
-                        )
-                    }),
-                ));
                 rows
             }
             Page::Agent => {
@@ -4488,10 +4520,12 @@ impl OptionsUi {
                     cx + 4.0,
                     29.0,
                     150.0,
-                    tr("options.online"),
-                    Act::Push(Page::Online),
+                    tr("horizon.pages.open.horizon_settings"),
+                    Act::Push(Page::Horizon),
                 ));
                 let entries = [
+                    // Online first (right below FOV), then vanilla categories.
+                    ("options.online", Some(Page::Online)),
                     // Everywhere for the layers and Main Hand; `skin_page` adds the name and skin.
                     ("options.skinCustomisation", Some(Page::Skin)),
                     ("options.sounds", Some(Page::Sound)),
@@ -4508,9 +4542,8 @@ impl OptionsUi {
                     ),
                     ("options.accessibility", Some(Page::Accessibility)),
                     // Vanilla's Telemetry Data and Credits slots: Horizon's
-                    // settings and its mods, as a mod adds its button here.
+                    // mods, as a mod adds its button here.
                     // Credits & Attribution (WinScreen's credits) follows them.
-                    ("horizon.pages.open.horizon_settings", Some(Page::Horizon)),
                     ("horizon.pages.open.mods", Some(Page::Mods)),
                     ("options.credits_and_attribution", Some(Page::Credits)),
                 ];
@@ -5978,310 +6011,8 @@ impl OptionsUi {
                 } => {
                     self.can_change_value = false;
                     events.push(Event::ButtonClick);
-                    match act {
-                        Act::Push(p) => {
-                            if p == Page::ShaderPacks {
-                                events.push(Event::ListShaderPacks);
-                                self.refresh_shader_profiles(s);
-                            }
-                            if p == Page::Mods {
-                                events.push(Event::ListMods);
-                            }
-                            if p == Page::Music {
-                                events.push(Event::ListMusicTracks);
-                            }
-                            self.push(p)
-                        }
-                        Act::PickShaderPack(i) => {
-                            let pick = match i {
-                                Some(i) => s.shader_packs.get(i).map(|p| p.file.clone()),
-                                None => Some(String::new()),
-                            };
-                            if let Some(pick) = pick {
-                                s.horizon.shader_pack = if s.horizon.shader_pack == pick {
-                                    String::new()
-                                } else {
-                                    pick
-                                };
-                                s.horizon.shader_profile.clear();
-                                self.refresh_shader_profiles(s);
-                                events.push(Event::ShaderPack);
-                            }
-                        }
-                        Act::PackProfile => {
-                            let now = s.horizon.shader_choice().map(|c| c.1).unwrap_or_default();
-                            let list = &self.shader_profiles;
-                            let at = list.iter().position(|p| *p == now).unwrap_or(0);
-                            if let Some(next) = list.get((at + 1) % list.len().max(1)) {
-                                // Empty would fall back to the variable's: the pack's own
-                                // defaults are `default`, and empty is what means Auto.
-                                s.horizon.shader_profile = match next.as_str() {
-                                    "" => "default".into(),
-                                    crate::graphics::AUTO_PROFILE => String::new(),
-                                    next => next.to_owned(),
-                                };
-                            }
-                            events.push(Event::ShaderPack);
-                        }
-                        Act::Done => events.extend(self.back(s)),
-                        Act::Cycle(opt) => {
-                            events.extend(self.cycle_option(s, opt, right, framebuffer));
-                        }
-                        Act::Extra(item) => {
-                            if let Some(name) = item.key_name() {
-                                self.selected_key = Some(name);
-                            } else {
-                                item.cycle(&mut s.extras, right);
-                                events.push(Event::Changed);
-                            }
-                        }
-                        Act::PlayMusicTrack(event, track) => {
-                            events.push(Event::PlayMusicTrack(event, track));
-                        }
-                        Act::MusicTrackOn(track, was_on) => {
-                            s.extras
-                                .music_off
-                                .retain(|off| off.as_str() != track.as_str());
-                            if was_on {
-                                s.extras.music_off.push(track);
-                            }
-                            events.push(Event::Changed);
-                        }
-                        Act::Key(name) => self.selected_key = Some(name),
-                        Act::KeyboardProfile => {
-                            s.keypad.enabled ^= true;
-                            self.selected_key = None;
-                            self.scroll = 0.;
-                            events.push(Event::Changed);
-                        }
-                        Act::ResetKey(name) => {
-                            if name.starts_with("key.keypad.") {
-                                s.keypad.bindings.remove(name);
-                            } else {
-                                s.keys.set(name, KeyBinds::default_of(name));
-                            }
-                            events.push(Event::Changed);
-                        }
-                        Act::ResetKeys => {
-                            if s.keypad.enabled {
-                                s.keypad.bindings.clear();
-                            } else {
-                                s.keys.reset_all();
-                            }
-                            events.push(Event::Changed);
-                        }
-                        Act::PadKey(action) => self.selected_pad_action = Some(action),
-                        Act::ResetPadKey(action) => {
-                            s.controller
-                                .bind(action, gamepad::PadSettings::default_of(action));
-                            events.push(Event::Changed);
-                        }
-                        Act::ResetPadKeys => {
-                            s.controller.reset_bindings();
-                            events.push(Event::Changed);
-                        }
-                        Act::ToggleMod(i) => {
-                            s.mods.toggle(i);
-                            events.push(Event::Changed);
-                            events.push(Event::ModToggled(i));
-                        }
-                        Act::ModSettings(i) => {
-                            events.push(Event::ButtonClick);
-                            self.push(Page::NativeMod(i));
-                            events.push(Event::NativeSettings(i));
-                        }
-                        Act::NativeKey(i, k) => {
-                            self.selected_key = Some(NATIVE_KEY);
-                            self.selected_native_key = Some((i, k));
-                        }
-                        Act::NativeButton(i, b) => events.push(Event::NativeButton(i, b)),
-                        Act::NativeGame(act) => events.push(Event::NativeGame(act)),
-                        Act::OpenModFolder => events.push(Event::OpenModFolder),
-                        Act::OpenCatalog(shelf) => events.push(Event::OpenCatalog(shelf)),
-                        Act::OpenShaderPackFolder => events.push(Event::OpenShaderPackFolder),
-                        Act::ShaderResolution => {
-                            const STEPS: [u32; 6] = [100, 75, 50, 40, 30, 25];
-                            let now = s.horizon.resolution_scale;
-                            let next = STEPS.iter().position(|&v| v == now).map_or(2, |i| i + 1);
-                            s.horizon.resolution_scale = STEPS[next % STEPS.len()];
-                            events.push(Event::ShaderPack);
-                            events.push(Event::Changed);
-                        }
-                        Act::ShaderFpsLimit => {
-                            const STEPS: [u32; 4] = [30, 40, 60, 260];
-                            let next = STEPS
-                                .iter()
-                                .position(|&v| v == s.max_fps)
-                                .map_or(0, |i| i + 1);
-                            s.max_fps = STEPS[next % STEPS.len()];
-                            events.push(Event::Changed);
-                        }
-                        Act::CustomButtons => {
-                            self.push(Page::CustomButtons);
-                            events.push(Event::OpenCustomButtons);
-                        }
-                        Act::CustomAdd => {
-                            self.custom_add(s);
-                        }
-                        Act::CustomEdit(id) => {
-                            let line =
-                                s.custom_buttons.iter().find(|b| b.id == id).map(|b| {
-                                    match &b.action {
-                                        crate::settings::CustomAction::Send(line) => line.as_str(),
-                                        crate::settings::CustomAction::Key(_)
-                                        | crate::settings::CustomAction::Input(_) => "",
-                                    }
-                                });
-                            self.custom_send.set_value(line.unwrap_or_default());
-                            self.custom_send.focused = false;
-                            self.push(Page::CustomButton(id));
-                        }
-                        Act::CustomDelete(id) => {
-                            own_buttons::remove_all(id);
-                            s.custom_buttons.retain(|b| b.id != id);
-                            events.push(Event::CustomButtons);
-                        }
-                        Act::CustomToggle(id) => {
-                            if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
-                                b.toggle = !b.toggle;
-                            }
-                        }
-                        Act::CustomKey(id, name) => {
-                            if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
-                                b.action = crate::settings::CustomAction::Key(name.to_owned());
-                            }
-                            self.custom_send.set_value("");
-                            self.custom_send.focused = false;
-                            events.extend(self.back(s));
-                        }
-                        Act::CustomInput(id, name) => {
-                            if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
-                                b.action = crate::settings::CustomAction::Input(name.to_owned());
-                            }
-                            self.custom_send.set_value("");
-                            self.custom_send.focused = false;
-                            events.extend(self.back(s));
-                        }
-                        Act::CustomModKey(id, i, k) => {
-                            let key = s.mods.installed.get(i).and_then(|m| {
-                                let [name, _, default] = m.native.as_ref()?.keys.get(k)?;
-                                let chosen = s.mods.keys.get(&m.id).and_then(|c| c.get(name));
-                                Some(chosen.unwrap_or(default).clone())
-                            });
-                            if let Some(key) = key
-                                && let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id)
-                            {
-                                b.action = crate::settings::CustomAction::Input(key);
-                            }
-                            self.custom_send.set_value("");
-                            self.custom_send.focused = false;
-                            events.extend(self.back(s));
-                        }
-                        Act::CustomIcon(id, icon) => {
-                            if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
-                                b.icon = icon.map(str::to_owned);
-                                if b.image {
-                                    b.image = false;
-                                    own_buttons::remove(id);
-                                }
-                            }
-                            events.extend(self.back(s));
-                        }
-                        Act::CustomDraw(id) => {
-                            if id < own_buttons::SLOTS {
-                                self.painter
-                                    .open(atlas, s.custom_buttons.iter().find(|b| b.id == id));
-                            } else {
-                                self.painter.open_pressed(atlas, id);
-                            }
-                            self.push(Page::CustomDraw(id));
-                        }
-                        Act::CanvasClear => self.painter.clear(),
-                        Act::CanvasPlate => self.painter.plate(atlas),
-                        Act::CanvasImport(id) => events.push(Event::ImportButtonImage(id)),
-                        Act::ShaderOptions => {
-                            s.shader_options = None;
-                            self.push(Page::ShaderOptions);
-                            events.push(Event::OpenShaderOptions);
-                        }
-                        Act::ShaderOption(name) => {
-                            if let Some(options) = &mut s.shader_options {
-                                if self.shift {
-                                    options.reset_option(&name);
-                                } else {
-                                    options.cycle(&name, false);
-                                }
-                            }
-                        }
-                        Act::ShaderScreen(screen) => {
-                            if let Some(options) = &mut s.shader_options {
-                                options.path.push(screen);
-                                self.scroll = 0.0;
-                            }
-                        }
-                        Act::ShaderProfile => {
-                            if let Some(options) = &mut s.shader_options {
-                                options.next_profile();
-                            }
-                        }
-                        Act::ShaderReset => {
-                            if let Some(options) = &mut s.shader_options {
-                                options.reset();
-                            }
-                        }
-                        Act::NativePackOptions(i) => {
-                            self.push(Page::NativePackOptions(i, 0));
-                        }
-                        Act::NativePackOption(pack, option) => {
-                            if let Some(entry) = s.shader_packs.get_mut(pack)
-                                && entry.step_option(option, false, self.shift)
-                            {
-                                events.push(Event::NativePackOptions(pack));
-                            }
-                        }
-                        Act::NativePackReset(pack) => {
-                            if let Some(entry) = s.shader_packs.get_mut(pack) {
-                                entry.reset_options();
-                                events.push(Event::NativePackOptions(pack));
-                            }
-                        }
-                        Act::TouchLayout => events.push(Event::TouchLayout),
-                        Act::BedrockInventory => s.bedrock_inventory = !s.bedrock_inventory,
-                        Act::Credits => events.push(Event::Credits),
-                        Act::CopyAgentDetails => events.push(Event::CopyAgentDetails),
-                        Act::CheckUpdates => events.push(Event::CheckUpdates),
-                        Act::NextSkin => {
-                            let page = &mut self.skin;
-                            page.choice.file =
-                                crate::own_skin::next(&page.files, page.choice.file.as_deref());
-                            page.warning = None;
-                            page.actions.push(SkinAction::Choice(page.choice.clone()));
-                        }
-                        Act::SkinModel => {
-                            let page = &mut self.skin;
-                            page.choice.slim = !page.choice.slim;
-                            page.actions.push(SkinAction::Choice(page.choice.clone()));
-                        }
-                        Act::PickSkin => self.skin.actions.push(SkinAction::PickFile),
-                        Act::ElyBySkins => {
-                            let page = &mut self.skin;
-                            page.elyby = !page.elyby;
-                            page.actions.push(SkinAction::ElyBy(page.elyby));
-                        }
-                        Act::OpenSkinFolder => self.skin.actions.push(SkinAction::OpenFolder),
-                        Act::UploadSkin => {
-                            let page = &mut self.skin;
-                            page.warning = None;
-                            page.actions.push(SkinAction::Upload(page.choice.clone()));
-                        }
-                        Act::ElySkinSite => self.skin.actions.push(SkinAction::ElySite),
-                        Act::ToggleRecording => events.push(Event::ToggleRecording),
-                        Act::DiagnosticsExport => events.push(Event::DiagnosticsExport),
-                        Act::DiagnosticsOpen => events.push(Event::DiagnosticsOpen),
-                        Act::DiagnosticsRecord => events.push(Event::DiagnosticsRecord),
-                        Act::DiagnosticsGpu => events.push(Event::DiagnosticsGpu),
-                        Act::ExportRepro => events.push(Event::ExportRepro),
-                        Act::None => {}
+                    if self.run_act(s, atlas, act, right, framebuffer, &mut events) {
+                        break;
                     }
                 }
                 WKind::ShaderSlider { name, .. } => {
@@ -7385,6 +7116,7 @@ impl OptionsUi {
                         Act::Credits => events.push(Event::Credits),
                         Act::CopyAgentDetails => events.push(Event::CopyAgentDetails),
                         Act::CheckUpdates => events.push(Event::CheckUpdates),
+                        Act::OpenFriends => events.push(Event::OpenFriends),
                         Act::ToggleRecording => events.push(Event::ToggleRecording),
                         Act::DiagnosticsExport => events.push(Event::DiagnosticsExport),
                         Act::DiagnosticsOpen => events.push(Event::DiagnosticsOpen),
@@ -7435,6 +7167,1299 @@ impl OptionsUi {
         }
         Vec::new()
     }
+
+    fn run_act(
+        &mut self,
+        s: &mut Settings,
+        atlas: &HudAtlas,
+        act: Act,
+        right: bool,
+        framebuffer: [i32; 2],
+        events: &mut Vec<Event>,
+    ) -> bool {
+        match act {
+            Act::Push(p) => {
+                if p == Page::ShaderPacks {
+                    events.push(Event::ListShaderPacks);
+                    self.refresh_shader_profiles(s);
+                }
+                if p == Page::Mods {
+                    events.push(Event::ListMods);
+                }
+                if p == Page::Music {
+                    events.push(Event::ListMusicTracks);
+                }
+                self.push(p)
+            }
+            Act::PickShaderPack(i) => {
+                let pick = match i {
+                    Some(i) => s.shader_packs.get(i).map(|p| p.file.clone()),
+                    None => Some(String::new()),
+                };
+                if let Some(pick) = pick {
+                    s.horizon.shader_pack = if s.horizon.shader_pack == pick {
+                        String::new()
+                    } else {
+                        pick
+                    };
+                    s.horizon.shader_profile.clear();
+                    self.refresh_shader_profiles(s);
+                    events.push(Event::ShaderPack);
+                }
+            }
+            Act::PackProfile => {
+                let now = s.horizon.shader_choice().map(|c| c.1).unwrap_or_default();
+                let list = &self.shader_profiles;
+                let at = list.iter().position(|p| *p == now).unwrap_or(0);
+                if let Some(next) = list.get((at + 1) % list.len().max(1)) {
+                    s.horizon.shader_profile = match next.as_str() {
+                        "" => "default".into(),
+                        crate::graphics::AUTO_PROFILE => String::new(),
+                        next => next.to_owned(),
+                    };
+                }
+                events.push(Event::ShaderPack);
+            }
+            Act::Done => events.extend(self.back(s)),
+            Act::Cycle(opt) => {
+                events.extend(self.cycle_option(s, opt, right, framebuffer));
+            }
+            Act::Extra(item) => {
+                if let Some(name) = item.key_name() {
+                    self.selected_key = Some(name);
+                } else {
+                    item.cycle(&mut s.extras, right);
+                    events.push(Event::Changed);
+                }
+            }
+            Act::PlayMusicTrack(event, track) => {
+                events.push(Event::PlayMusicTrack(event, track));
+            }
+            Act::MusicTrackOn(track, was_on) => {
+                s.extras
+                    .music_off
+                    .retain(|off| off.as_str() != track.as_str());
+                if was_on {
+                    s.extras.music_off.push(track);
+                }
+                events.push(Event::Changed);
+            }
+            Act::Key(name) => self.selected_key = Some(name),
+            Act::KeyboardProfile => {
+                s.keypad.enabled ^= true;
+                self.selected_key = None;
+                self.scroll = 0.;
+                events.push(Event::Changed);
+            }
+            Act::ResetKey(name) => {
+                if name.starts_with("key.keypad.") {
+                    s.keypad.bindings.remove(name);
+                } else {
+                    s.keys.set(name, KeyBinds::default_of(name));
+                }
+                events.push(Event::Changed);
+            }
+            Act::ResetKeys => {
+                if s.keypad.enabled {
+                    s.keypad.bindings.clear();
+                } else {
+                    s.keys.reset_all();
+                }
+                events.push(Event::Changed);
+            }
+            Act::PadKey(action) => self.selected_pad_action = Some(action),
+            Act::ResetPadKey(action) => {
+                s.controller
+                    .bind(action, gamepad::PadSettings::default_of(action));
+                events.push(Event::Changed);
+            }
+            Act::ResetPadKeys => {
+                s.controller.reset_bindings();
+                events.push(Event::Changed);
+            }
+            Act::ToggleMod(i) => {
+                s.mods.toggle(i);
+                events.push(Event::Changed);
+                events.push(Event::ModToggled(i));
+            }
+            Act::ModSettings(i) => {
+                events.push(Event::ButtonClick);
+                self.push(Page::NativeMod(i));
+                events.push(Event::NativeSettings(i));
+            }
+            Act::NativeKey(i, k) => {
+                self.selected_key = Some(NATIVE_KEY);
+                self.selected_native_key = Some((i, k));
+            }
+            Act::NativeButton(i, b) => events.push(Event::NativeButton(i, b)),
+            Act::NativeGame(act) => events.push(Event::NativeGame(act)),
+            Act::OpenModFolder => events.push(Event::OpenModFolder),
+            Act::OpenCatalog(shelf) => events.push(Event::OpenCatalog(shelf)),
+            Act::OpenShaderPackFolder => events.push(Event::OpenShaderPackFolder),
+            Act::ShaderResolution => {
+                const STEPS: [u32; 6] = [100, 75, 50, 40, 30, 25];
+                let now = s.horizon.resolution_scale;
+                let next = STEPS.iter().position(|&v| v == now).map_or(2, |i| i + 1);
+                s.horizon.resolution_scale = STEPS[next % STEPS.len()];
+                events.push(Event::ShaderPack);
+                events.push(Event::Changed);
+            }
+            Act::ShaderFpsLimit => {
+                const STEPS: [u32; 4] = [30, 40, 60, 260];
+                let next = STEPS
+                    .iter()
+                    .position(|&v| v == s.max_fps)
+                    .map_or(0, |i| i + 1);
+                s.max_fps = STEPS[next % STEPS.len()];
+                events.push(Event::Changed);
+            }
+            Act::CustomButtons => {
+                self.push(Page::CustomButtons);
+                events.push(Event::OpenCustomButtons);
+            }
+            Act::CustomAdd => {
+                self.custom_add(s);
+            }
+            Act::CustomEdit(id) => {
+                let line = s
+                    .custom_buttons
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| match &b.action {
+                        crate::settings::CustomAction::Send(line) => line.as_str(),
+                        crate::settings::CustomAction::Key(_)
+                        | crate::settings::CustomAction::Input(_) => "",
+                    });
+                self.custom_send.set_value(line.unwrap_or_default());
+                self.custom_send.focused = false;
+                self.push(Page::CustomButton(id));
+            }
+            Act::CustomDelete(id) => {
+                own_buttons::remove_all(id);
+                s.custom_buttons.retain(|b| b.id != id);
+                events.push(Event::CustomButtons);
+            }
+            Act::CustomToggle(id) => {
+                if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
+                    b.toggle = !b.toggle;
+                }
+            }
+            Act::CustomKey(id, name) => {
+                if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
+                    b.action = crate::settings::CustomAction::Key(name.to_owned());
+                }
+                self.custom_send.set_value("");
+                self.custom_send.focused = false;
+                events.extend(self.back(s));
+            }
+            Act::CustomInput(id, name) => {
+                if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
+                    b.action = crate::settings::CustomAction::Input(name.to_owned());
+                }
+                self.custom_send.set_value("");
+                self.custom_send.focused = false;
+                events.extend(self.back(s));
+            }
+            Act::CustomModKey(id, i, k) => {
+                let key = s.mods.installed.get(i).and_then(|m| {
+                    let [name, _, default] = m.native.as_ref()?.keys.get(k)?;
+                    let chosen = s.mods.keys.get(&m.id).and_then(|c| c.get(name));
+                    Some(chosen.unwrap_or(default).clone())
+                });
+                if let Some(key) = key
+                    && let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id)
+                {
+                    b.action = crate::settings::CustomAction::Input(key);
+                }
+                self.custom_send.set_value("");
+                self.custom_send.focused = false;
+                events.extend(self.back(s));
+            }
+            Act::CustomIcon(id, icon) => {
+                if let Some(b) = s.custom_buttons.iter_mut().find(|b| b.id == id) {
+                    b.icon = icon.map(str::to_owned);
+                    if b.image {
+                        b.image = false;
+                        own_buttons::remove(id);
+                    }
+                }
+                events.extend(self.back(s));
+            }
+            Act::CustomDraw(id) => {
+                if id < own_buttons::SLOTS {
+                    self.painter
+                        .open(atlas, s.custom_buttons.iter().find(|b| b.id == id));
+                } else {
+                    self.painter.open_pressed(atlas, id);
+                }
+                self.push(Page::CustomDraw(id));
+            }
+            Act::CanvasClear => self.painter.clear(),
+            Act::CanvasPlate => self.painter.plate(atlas),
+            Act::CanvasImport(id) => events.push(Event::ImportButtonImage(id)),
+            Act::ShaderOptions => {
+                s.shader_options = None;
+                self.push(Page::ShaderOptions);
+                events.push(Event::OpenShaderOptions);
+            }
+            Act::ShaderOption(name) => {
+                if let Some(options) = &mut s.shader_options {
+                    if self.shift {
+                        options.reset_option(&name);
+                    } else {
+                        options.cycle(&name, right);
+                    }
+                }
+            }
+            Act::ShaderScreen(screen) => {
+                if let Some(options) = &mut s.shader_options {
+                    options.path.push(screen);
+                    self.scroll = 0.0;
+                }
+            }
+            Act::ShaderProfile => {
+                if let Some(options) = &mut s.shader_options {
+                    options.next_profile();
+                }
+            }
+            Act::ShaderReset => {
+                if let Some(options) = &mut s.shader_options {
+                    options.reset();
+                }
+            }
+            Act::NativePackOptions(i) => {
+                self.push(Page::NativePackOptions(i, 0));
+            }
+            Act::NativePackOption(pack, option) => {
+                if let Some(entry) = s.shader_packs.get_mut(pack)
+                    && entry.step_option(option, right, self.shift)
+                {
+                    events.push(Event::NativePackOptions(pack));
+                }
+            }
+            Act::NativePackReset(pack) => {
+                if let Some(entry) = s.shader_packs.get_mut(pack) {
+                    entry.reset_options();
+                    events.push(Event::NativePackOptions(pack));
+                }
+            }
+            Act::TouchLayout => events.push(Event::TouchLayout),
+            Act::BedrockInventory => s.bedrock_inventory = !s.bedrock_inventory,
+            Act::Credits => events.push(Event::Credits),
+            Act::CopyAgentDetails => events.push(Event::CopyAgentDetails),
+            Act::CheckUpdates => events.push(Event::CheckUpdates),
+            Act::OpenFriends => events.push(Event::OpenFriends),
+            Act::NextSkin => {
+                let page = &mut self.skin;
+                page.choice.file = crate::own_skin::next(&page.files, page.choice.file.as_deref());
+                page.warning = None;
+                page.actions.push(SkinAction::Choice(page.choice.clone()));
+            }
+            Act::SkinModel => {
+                let page = &mut self.skin;
+                page.choice.slim = !page.choice.slim;
+                page.actions.push(SkinAction::Choice(page.choice.clone()));
+            }
+            Act::PickSkin => self.skin.actions.push(SkinAction::PickFile),
+            Act::ElyBySkins => {
+                let page = &mut self.skin;
+                page.elyby = !page.elyby;
+                page.actions.push(SkinAction::ElyBy(page.elyby));
+            }
+            Act::OpenSkinFolder => self.skin.actions.push(SkinAction::OpenFolder),
+            Act::UploadSkin => {
+                let page = &mut self.skin;
+                page.warning = None;
+                page.actions.push(SkinAction::Upload(page.choice.clone()));
+            }
+            Act::ElySkinSite => self.skin.actions.push(SkinAction::ElySite),
+            Act::ToggleRecording => events.push(Event::ToggleRecording),
+            Act::DiagnosticsExport => events.push(Event::DiagnosticsExport),
+            Act::DiagnosticsOpen => events.push(Event::DiagnosticsOpen),
+            Act::DiagnosticsRecord => events.push(Event::DiagnosticsRecord),
+            Act::DiagnosticsGpu => events.push(Event::DiagnosticsGpu),
+            Act::ExportRepro => events.push(Event::ExportRepro),
+            Act::None => {}
+        }
+        false
+    }
+
+    // --- ShulkDS dual-screen options adapter (reuses OptionsUi state & actions) ---
+
+    /// True when the current page should render inside the ShulkDS bottom-screen split UI.
+    pub fn shulkds_split_supported(&self) -> bool {
+        self.resource_error.is_none()
+            && !matches!(
+                self.page(),
+                Page::HdrCalibration | Page::CustomDraw(_) | Page::SplitSetup
+            )
+    }
+
+    /// Breadcrumb trail from Options root down to the active page.
+    pub fn shulkds_breadcrumbs(&self, s: &Settings) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.stack.len().max(1));
+        let active_page = self.page();
+        for &p in &self.stack {
+            if p == active_page && Self::graphics_page(p).is_some() {
+                out.push(self.graphics.page().name().to_owned());
+            } else {
+                out.push(Self::shulkds_page_title_for(s, p));
+            }
+        }
+        if out.is_empty() {
+            out.push(Self::shulkds_page_title_for(s, Page::Main));
+        }
+        out
+    }
+
+    /// Numeric identifier of the active Graphics sub-tab for bottom-screen redraw hashing.
+    pub fn shulkds_graphics_page_id(&self) -> u8 {
+        self.graphics.page() as u8
+    }
+
+    pub fn shulkds_page_title_for(s: &Settings, page: Page) -> String {
+        if let Some(t) = Self::pack_page_title(s, page) {
+            return t.plain();
+        }
+        let key = match page {
+            Page::Graphics => return crate::graphics_ui::Page::General.name().to_owned(),
+            Page::GraphicsAdvanced => return crate::graphics_ui::Page::Advanced.name().to_owned(),
+            Page::GraphicsHdr => return crate::graphics_ui::Page::Hdr.name().to_owned(),
+            other => Self::title(other),
+        };
+        tr(key).plain()
+    }
+
+    pub fn shulkds_page_title(&self, s: &Settings) -> String {
+        if Self::graphics_page(self.page()).is_some() {
+            return self.graphics.page().name().to_owned();
+        }
+        Self::shulkds_page_title_for(s, self.page())
+    }
+
+    pub fn shulkds_page_description(&self, s: &Settings) -> String {
+        let page = self.page();
+        if Self::graphics_page(page).is_some() {
+            return self.graphics.page().about().to_owned();
+        }
+        if let Some(k) = horizon_page_tooltip(page) {
+            return tr(k).plain();
+        }
+        let fallback = match page {
+            Page::Main => {
+                "Customize video, audio, controls, mods, and handheld dual-screen preferences."
+            }
+            Page::Video => "Tune render distance, FOV, clouds, brightness, and frame rate limits.",
+            Page::Sound => {
+                "Adjust master volume, music, sound effects, subtitles, and audio output."
+            }
+            Page::Controls => {
+                "Configure movement feel, mouse, touch, key binds, and controller options."
+            }
+            Page::KeyBinds => {
+                "Rebind keyboard and keypad actions. Conflicts appear highlighted below."
+            }
+            Page::Mouse => "Adjust pointer sensitivity, raw input, and scroll behavior.",
+            Page::Touch => "Configure mobile touch controls and custom button overlays.",
+            Page::Controller => {
+                "Tune thumbstick curves, vibration, deadzones, and handheld controls."
+            }
+            Page::PadBinds => "Rebind gamepad buttons and triggers to in-game actions.",
+            Page::Chat => "Control chat visibility, text scale, opacity, and link behavior.",
+            Page::Accessibility => {
+                "Readability, contrast, subtitles, narrator, and visual comfort options."
+            }
+            Page::Language => "Choose the display language for menus, items, and tooltips.",
+            Page::Font => "Toggle Unicode font rendering and text style preferences.",
+            Page::Packs => "Enable, disable, and reorder resource packs or data packs.",
+            Page::ShaderPacks => {
+                "Pick a shader pack, change its profile, or adjust render resolution."
+            }
+            Page::ShaderOptions | Page::NativePackOptions(..) => {
+                "Fine-tune options exposed by the currently selected shader pack."
+            }
+            Page::Skin => "Preview your avatar, switch player model, and manage custom skins.",
+            Page::Online => {
+                "Manage server listing privacy, realms notifications, and friend options."
+            }
+            Page::Credits => "Credits, licenses, and attribution notices.",
+            Page::Diagnostics => "Record performance traces and export diagnostic bundles.",
+            _ => "Adjust settings below. Changes preview and apply immediately where supported.",
+        };
+        if page == Page::Language && lang::has("options.language.tooltip") {
+            return tr("options.language.tooltip").plain();
+        }
+        if page == Page::Accessibility && lang::has("options.accessibility.tooltip") {
+            return tr("options.accessibility.tooltip").plain();
+        }
+        let _ = s;
+        fallback.to_owned()
+    }
+
+    pub fn shulkds_waiting_for_bind(&self) -> Option<String> {
+        if let Some(k) = self.selected_key {
+            return Some(lang::get(k));
+        }
+        if let Some(a) = self.selected_pad_action {
+            return Some(a.to_owned());
+        }
+        None
+    }
+
+    pub fn shulkds_cancel_bind(&mut self) {
+        self.selected_key = None;
+        self.selected_native_key = None;
+        self.selected_pad_action = None;
+    }
+
+    pub fn shulkds_search_supported(&self) -> bool {
+        matches!(
+            self.page(),
+            Page::Video
+                | Page::Controls
+                | Page::KeyBinds
+                | Page::Language
+                | Page::Packs
+                | Page::Graphics
+                | Page::GraphicsAdvanced
+                | Page::GraphicsHdr
+        )
+    }
+
+    pub fn shulkds_search_value(&self) -> &str {
+        match self.page() {
+            Page::Language => &self.language_search.value,
+            Page::Packs => self
+                .pack_screen
+                .as_ref()
+                .map_or("", |p| p.search_field().value.as_str()),
+            Page::Graphics | Page::GraphicsAdvanced | Page::GraphicsHdr => {
+                &self.graphics.search.value
+            }
+            _ => &self.settings_search.value,
+        }
+    }
+
+    pub fn shulkds_set_search_focused(&mut self, atlas: &HudAtlas, focused: bool) {
+        match self.page() {
+            Page::Language => self.language_search.focused = focused,
+            Page::Packs => {
+                let p = self.packs(atlas, (420.0, 270.0));
+                if focused {
+                    let v = p.search_field().value.clone();
+                    let len = v.chars().count();
+                    let m = crate::screen_draw::Measure(&atlas.font);
+                    p.set_search(&m, &v, len, len);
+                }
+            }
+            Page::Graphics | Page::GraphicsAdvanced | Page::GraphicsHdr => {
+                self.graphics.search.focused = focused;
+            }
+            _ => self.settings_search.focused = focused,
+        }
+    }
+
+    pub fn shulkds_clear_search(&mut self, atlas: &HudAtlas) {
+        match self.page() {
+            Page::Language => {
+                self.language_search.set_value("");
+                self.language_search.focused = false;
+            }
+            Page::Packs => {
+                let m = crate::screen_draw::Measure(&atlas.font);
+                self.packs(atlas, (420.0, 270.0)).set_search(&m, "", 0, 0);
+            }
+            Page::Graphics | Page::GraphicsAdvanced | Page::GraphicsHdr => {
+                self.graphics.search.set_value("");
+                self.graphics.search.focused = false;
+            }
+            _ => {
+                self.settings_search.set_value("");
+                self.settings_search.focused = false;
+            }
+        }
+    }
+
+    /// Current active graphics sub-page.
+    pub fn graphics_page_active(&self) -> crate::graphics_ui::Page {
+        self.graphics.page()
+    }
+
+    pub fn shulkds_graphics_pages(&self, s: &Settings) -> Vec<(crate::graphics_ui::Page, bool)> {
+        crate::graphics_ui::Page::ALL
+            .into_iter()
+            .filter(|&p| self.graphics.shulkds_has_page(s, p))
+            .map(|p| (p, self.graphics.page() == p))
+            .collect()
+    }
+
+    pub fn shulkds_set_graphics_page(&mut self, page: crate::graphics_ui::Page) {
+        self.graphics.set_page(page);
+    }
+
+    pub fn shulkds_open_root_page(
+        &mut self,
+        s: &mut Settings,
+        page: Page,
+        framebuffer: [i32; 2],
+    ) -> Vec<Event> {
+        let mut events = vec![Event::ButtonClick];
+        self.stack.clear();
+        self.stack.push(Page::Main);
+        if page != Page::Main {
+            if page == Page::ShaderPacks {
+                events.push(Event::ListShaderPacks);
+                self.refresh_shader_profiles(s);
+            }
+            if page == Page::Mods {
+                events.push(Event::ListMods);
+            }
+            if page == Page::Music {
+                events.push(Event::ListMusicTracks);
+            }
+            self.push(page);
+        }
+        let _ = framebuffer;
+        events
+    }
+
+    pub fn shulkds_can_reset_keys(&self) -> bool {
+        matches!(self.page(), Page::KeyBinds | Page::PadBinds)
+    }
+
+    pub fn shulkds_reset_all_keys(&mut self, s: &mut Settings) -> Vec<Event> {
+        match self.page() {
+            Page::KeyBinds => {
+                if s.keypad.enabled {
+                    s.keypad.bindings.clear();
+                } else {
+                    s.keys.reset_all();
+                }
+                vec![Event::ButtonClick, Event::Changed]
+            }
+            Page::PadBinds => {
+                s.controller.reset_bindings();
+                vec![Event::ButtonClick, Event::Changed]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn shulkds_can_undo_graphics(&self) -> bool {
+        Self::graphics_page(self.page()).is_some() && self.graphics.shulkds_can_undo()
+    }
+
+    pub fn shulkds_undo_graphics(&mut self, s: &mut Settings) -> Vec<Event> {
+        let actions = self.graphics.shulkds_undo(s);
+        self.graphics_events(s, actions)
+    }
+
+    /// Build the structured dual-screen options model for the current page.
+    pub fn shulkds_page_model(&mut self, s: &Settings, atlas: &HudAtlas) -> ShulkdsPageModel {
+        let page = self.page();
+        let mut rows = Vec::new();
+        let mut acts = Vec::new();
+        let title = self.shulkds_page_title(s);
+        let description = self.shulkds_page_description(s);
+        let breadcrumbs = self.shulkds_breadcrumbs(s);
+        let can_back = self.stack.len() > 1;
+        let is_root = page == Page::Main;
+
+        if Self::graphics_page(page).is_some() {
+            let active_gp = self.graphics.page();
+            let q = self.graphics.search.value.trim().to_lowercase();
+            for (gp, groups) in crate::graphics_ui::rows() {
+                if q.is_empty() && gp != active_gp {
+                    continue;
+                }
+                let mut page_added = false;
+                for (group_name, settings) in groups {
+                    let matched: Vec<_> = settings
+                        .into_iter()
+                        .filter(|st| {
+                            if q.is_empty() {
+                                return true;
+                            }
+                            let cap = st.item.shulkds_caption(s).to_lowercase();
+                            cap.contains(&q) || st.text.to_lowercase().contains(&q)
+                        })
+                        .collect();
+                    if matched.is_empty() {
+                        continue;
+                    }
+                    if !q.is_empty() && !page_added {
+                        rows.push(ShulkdsOptRow::header(gp.name()));
+                        page_added = true;
+                    }
+                    rows.push(ShulkdsOptRow::header(group_name));
+                    for st in matched {
+                        let blocked = st.item.shulkds_blocked(s);
+                        let active = st.item.shulkds_available() && blocked.is_none();
+                        let full = st.item.label(s).plain();
+                        let (label, value) = split_option_label(&full);
+                        let mut tip = st.text.to_owned();
+                        if let Some(reason) = blocked {
+                            tip = format!("{reason}\n\n{tip}");
+                        }
+                        let preview = preview_key_for_graphics(st.item);
+                        let kind = if let Some(pos) = st.item.slider(s) {
+                            ShulkdsOptKind::GraphicsSlider {
+                                item: st.item,
+                                pos,
+                                value_text: value.unwrap_or_default(),
+                            }
+                        } else if let Some(on) = st.item.switch(s) {
+                            ShulkdsOptKind::GraphicsToggle {
+                                item: st.item,
+                                on,
+                                value_text: value
+                                    .unwrap_or_else(|| if on { "ON" } else { "OFF" }.to_owned()),
+                            }
+                        } else {
+                            ShulkdsOptKind::GraphicsAction {
+                                item: st.item,
+                                value_text: value.unwrap_or_default(),
+                            }
+                        };
+                        rows.push(ShulkdsOptRow {
+                            label,
+                            tooltip: tip,
+                            active,
+                            preview_key: preview,
+                            icon: None,
+                            badge: cost_badge(st.cost),
+                            kind,
+                        });
+                    }
+                }
+            }
+            return ShulkdsPageModel {
+                page,
+                is_root: false,
+                title,
+                description,
+                breadcrumbs,
+                can_back,
+                rows,
+                acts,
+            };
+        }
+
+        if page == Page::Packs {
+            let p = self.packs(atlas, (420.0, 270.0));
+            let q = p.search_field().value.trim().to_lowercase();
+            let selected_list = p.model.selected.clone();
+            let unselected_list = p.model.unselected.clone();
+            let info_by_id = |id: &str| {
+                p.packs
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| (i.title.plain(), i.description.plain(), i.compat))
+            };
+            rows.push(ShulkdsOptRow::header("Selected Packs"));
+            for (idx, sel) in selected_list.iter().enumerate() {
+                let (name, desc, compat) = info_by_id(sel.id.as_str()).unwrap_or_else(|| {
+                    (
+                        sel.id.clone(),
+                        String::new(),
+                        crate::pack_screen::Compat::Compatible,
+                    )
+                });
+                if !q.is_empty()
+                    && !name.to_lowercase().contains(&q)
+                    && !desc.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                let can_remove = p.model.can_unselect(true, idx);
+                let can_up = p.model.can_move_up(true, idx);
+                let can_down = p.model.can_move_down(true, idx);
+                rows.push(ShulkdsOptRow {
+                    label: name,
+                    tooltip: desc,
+                    active: true,
+                    preview_key: "",
+                    icon: Some("item/chest_minecart"),
+                    badge: (compat != crate::pack_screen::Compat::Compatible).then_some("Outdated"),
+                    kind: ShulkdsOptKind::Pack {
+                        index: idx,
+                        selected: true,
+                        can_toggle: can_remove,
+                        can_up,
+                        can_down,
+                    },
+                });
+            }
+            rows.push(ShulkdsOptRow::header("Available Packs"));
+            let mut any_avail = false;
+            for (idx, avail) in unselected_list.iter().enumerate() {
+                let (name, desc, compat) = info_by_id(avail.id.as_str()).unwrap_or_else(|| {
+                    (
+                        avail.id.clone(),
+                        String::new(),
+                        crate::pack_screen::Compat::Compatible,
+                    )
+                });
+                if !q.is_empty()
+                    && !name.to_lowercase().contains(&q)
+                    && !desc.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                any_avail = true;
+                let can_add = p.model.can_select(false, idx);
+                rows.push(ShulkdsOptRow {
+                    label: name,
+                    tooltip: desc,
+                    active: can_add,
+                    preview_key: "",
+                    icon: Some("item/bundle"),
+                    badge: (compat != crate::pack_screen::Compat::Compatible).then_some("Outdated"),
+                    kind: ShulkdsOptKind::Pack {
+                        index: idx,
+                        selected: false,
+                        can_toggle: can_add,
+                        can_up: false,
+                        can_down: false,
+                    },
+                });
+            }
+            if !any_avail {
+                rows.push(ShulkdsOptRow::note(
+                    "No extra packs found in resourcepacks/.",
+                ));
+            }
+            if p.catalog {
+                rows.push(ShulkdsOptRow::header("Catalog"));
+                let idx = acts.len();
+                acts.push(Act::OpenCatalog(CatalogShelf::ResourcePacks));
+                rows.push(ShulkdsOptRow {
+                    label: "Browse Catalog".to_owned(),
+                    tooltip: "Browse and install resource packs from the online catalog."
+                        .to_owned(),
+                    active: true,
+                    preview_key: "",
+                    icon: Some("item/ender_eye"),
+                    badge: None,
+                    kind: ShulkdsOptKind::Action {
+                        act_idx: idx,
+                        value: None,
+                        has_submenu: true,
+                    },
+                });
+            }
+            return ShulkdsPageModel {
+                page,
+                is_root: false,
+                title,
+                description,
+                breadcrumbs,
+                can_back,
+                rows,
+                acts,
+            };
+        }
+
+        let (widgets, _, _, _) = self.layout(s, 420.0, 270.0);
+        let page_preview = preview_key_for_page(page);
+        let mut last_key_name: Option<String> = None;
+        for wd in widgets {
+            match &wd.kind {
+                WKind::Text {
+                    text, centered, ..
+                } => {
+                    let plain = text.plain().trim().to_owned();
+                    if plain.is_empty() || plain == title {
+                        continue;
+                    }
+                    // On KeyBinds/PadBinds, non-centered list labels name the binding;
+                    // centered rows are category headers (SDS-006).
+                    if matches!(page, Page::KeyBinds | Page::PadBinds) && !wd.list {
+                        continue;
+                    }
+                    if wd.list && matches!(page, Page::KeyBinds | Page::PadBinds) && !*centered {
+                        last_key_name = Some(plain);
+                        continue;
+                    }
+                    let is_header =
+                        wd.h <= 10.5 && wd.w >= 180.0 && plain.len() <= 32 && !plain.ends_with('.');
+                    if is_header {
+                        rows.push(ShulkdsOptRow::header(&plain));
+                    } else {
+                        rows.push(ShulkdsOptRow::note(&plain));
+                    }
+                }
+                WKind::Slider { label, value, opt } => {
+                    let full = label.plain();
+                    let (cap, val) = split_option_label(&full);
+                    let tip = tooltip_text(s, &wd).map_or_else(String::new, |t| t.plain());
+                    rows.push(ShulkdsOptRow {
+                        label: cap,
+                        tooltip: tip,
+                        active: true,
+                        preview_key: preview_key_for_opt(*opt, page_preview),
+                        icon: None,
+                        badge: None,
+                        kind: ShulkdsOptKind::Slider {
+                            opt: *opt,
+                            pos: self.slider_shown(*opt, *value),
+                            value_text: val.unwrap_or_default(),
+                        },
+                    });
+                }
+                WKind::ShaderSlider { label, value, name } => {
+                    let full = label.plain();
+                    let (cap, val) = split_option_label(&full);
+                    let tip = s
+                        .shader_options
+                        .as_ref()
+                        .and_then(|o| o.comment(&format!("option.{name}")))
+                        .map_or_else(String::new, |t| t.plain());
+                    rows.push(ShulkdsOptRow {
+                        label: cap,
+                        tooltip: tip,
+                        active: true,
+                        preview_key: "",
+                        icon: None,
+                        badge: None,
+                        kind: ShulkdsOptKind::ShaderSlider {
+                            name: name.clone(),
+                            pos: *value,
+                            value_text: val.unwrap_or_default(),
+                        },
+                    });
+                }
+                WKind::LanguageRow {
+                    label,
+                    selected,
+                    code,
+                } => {
+                    rows.push(ShulkdsOptRow {
+                        label: label.plain(),
+                        tooltip: if *selected {
+                            "Currently active language.".to_owned()
+                        } else {
+                            "Tap or press A to select this language.".to_owned()
+                        },
+                        active: true,
+                        preview_key: "",
+                        icon: None,
+                        badge: selected.then_some("Active"),
+                        kind: ShulkdsOptKind::Language {
+                            code: code.clone(),
+                            selected: *selected,
+                        },
+                    });
+                }
+                WKind::Button {
+                    label, active, act, ..
+                } => {
+                    // Bottom dock provides Done/Back and Reset All Keys directly.
+                    if matches!(act, Act::Done) && !wd.list {
+                        continue;
+                    }
+                    if matches!(act, Act::ResetKeys | Act::ResetPadKeys) && !wd.list {
+                        continue;
+                    }
+                    // Skip Reset buttons on individual keybind rows (handled by X / second tap? Keep concise).
+                    let is_reset_row = matches!(act, Act::ResetKey(_) | Act::ResetPadKey(_));
+                    if is_reset_row {
+                        continue;
+                    }
+                    let tip = tooltip_text(s, &wd).map_or_else(String::new, |t| t.plain());
+                    let full = label.plain();
+                    let (mut cap, mut val) = split_option_label(&full);
+                    let mut icon = None;
+                    let preview = match act {
+                        Act::Cycle(opt) => preview_key_for_opt(*opt, page_preview),
+                        Act::Push(p) => preview_key_for_page(*p),
+                        Act::Extra(item) => preview_key_for_extra(*item, page_preview),
+                        Act::Key(_) | Act::PadKey(_) => "",
+                        _ => page_preview,
+                    };
+                    if let Act::Key(_) | Act::PadKey(_) = act {
+                        if let Some(kname) = last_key_name.take() {
+                            val = Some(cap);
+                            cap = kname;
+                        }
+                    }
+                    if matches!(act, Act::Extra(crate::extras::Item::ShulkdsHotbar)) {
+                        val = Some(s.extras.shulkds_hotbar.compact_label().to_owned());
+                    }
+                    // Convert unicode ballot boxes on native Mods rows into clean ShulkDS toggles (SDS-019).
+                    let mod_tick = if let Some(rest) = cap.strip_prefix('\u{2611}') {
+                        cap = rest.trim_start().to_owned();
+                        Some(true)
+                    } else if let Some(rest) = cap.strip_prefix('\u{2610}') {
+                        cap = rest.trim_start().to_owned();
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    let has_submenu = matches!(
+                        act,
+                        Act::Push(_)
+                            | Act::ModSettings(_)
+                            | Act::ShaderOptions
+                            | Act::NativePackOptions(_)
+                            | Act::CustomButtons
+                            | Act::CustomEdit(_)
+                            | Act::CustomDraw(_)
+                    );
+                    if let Act::Push(p) = act {
+                        icon = icon_for_page(*p);
+                    }
+                    let act_idx = acts.len();
+                    acts.push(act.clone());
+                    let kind = if let Some(on) = mod_tick {
+                        ShulkdsOptKind::Toggle {
+                            act_idx,
+                            on,
+                            value_text: if on { "ON" } else { "OFF" }.to_owned(),
+                        }
+                    } else {
+                        match val.as_deref() {
+                            Some("ON" | "On") if !has_submenu => ShulkdsOptKind::Toggle {
+                                act_idx,
+                                on: true,
+                                value_text: "ON".to_owned(),
+                            },
+                            Some("OFF" | "Off") if !has_submenu => ShulkdsOptKind::Toggle {
+                                act_idx,
+                                on: false,
+                                value_text: "OFF".to_owned(),
+                            },
+                            _ => ShulkdsOptKind::Action {
+                                act_idx,
+                                value: val,
+                                has_submenu,
+                            },
+                        }
+                    };
+                    let badge = match act {
+                        Act::Cycle(Opt::GraphicsBackend) => Some("Restart"),
+                        Act::Key(name) if !s.keys.conflicts(name).is_empty() => Some("Conflict"),
+                        _ => None,
+                    };
+                    rows.push(ShulkdsOptRow {
+                        label: cap,
+                        tooltip: tip,
+                        active: *active,
+                        preview_key: preview,
+                        icon,
+                        badge,
+                        kind,
+                    });
+                }
+            }
+        }
+        ShulkdsPageModel {
+            page,
+            is_root,
+            title,
+            description,
+            breadcrumbs,
+            can_back,
+            rows,
+            acts,
+        }
+    }
+
+    pub fn shulkds_activate_act(
+        &mut self,
+        s: &mut Settings,
+        atlas: &HudAtlas,
+        act: Act,
+        right: bool,
+        framebuffer: [i32; 2],
+    ) -> Vec<Event> {
+        let mut events = vec![Event::ButtonClick];
+        self.run_act(s, atlas, act, right, framebuffer, &mut events);
+        events
+    }
+
+    pub fn shulkds_activate_graphics(
+        &mut self,
+        s: &mut Settings,
+        item: crate::graphics_ui::Item,
+        right: bool,
+        framebuffer: [i32; 2],
+    ) -> Vec<Event> {
+        let actions = self
+            .graphics
+            .shulkds_activate_item(s, item, right, framebuffer);
+        self.graphics_events(s, actions)
+    }
+
+    pub fn shulkds_set_opt_slider(&mut self, s: &mut Settings, opt: Opt, pos: f32) -> Vec<Event> {
+        let v = pos.clamp(0.0, 1.0);
+        let mut events = Vec::new();
+        self.slider_value = Some((opt, v, Instant::now()));
+        drag_slider(opt, s, v, &mut events);
+        events
+    }
+
+    pub fn shulkds_set_graphics_slider(
+        &mut self,
+        s: &mut Settings,
+        item: crate::graphics_ui::Item,
+        pos: f32,
+    ) -> Vec<Event> {
+        let actions = self.graphics.shulkds_set_slider(s, item, pos);
+        self.graphics_events(s, actions)
+    }
+
+    pub fn shulkds_set_shader_slider(&mut self, s: &mut Settings, name: &str, pos: f32) {
+        if let Some(options) = &mut s.shader_options {
+            options.set_position(name, pos.clamp(0.0, 1.0));
+        }
+    }
+
+    pub fn shulkds_pick_language(&mut self, s: &mut Settings, code: &str) -> Vec<Event> {
+        self.language_choice = Some(code.to_owned());
+        if s.language == code {
+            return vec![Event::ButtonClick];
+        }
+        s.language = code.to_owned();
+        vec![Event::ButtonClick, Event::Language(code.to_owned())]
+    }
+
+    pub fn shulkds_pack_toggle(
+        &mut self,
+        atlas: &HudAtlas,
+        selected: bool,
+        index: usize,
+    ) -> Vec<Event> {
+        let p = self.packs(atlas, (420.0, 270.0));
+        if p.model.activate(selected, index, true) {
+            p.changed = true;
+            return vec![Event::ButtonClick];
+        }
+        Vec::new()
+    }
+
+    pub fn shulkds_pack_move(&mut self, atlas: &HudAtlas, index: usize, up: bool) -> Vec<Event> {
+        let p = self.packs(atlas, (420.0, 270.0));
+        if p.model.move_by(true, index, up) {
+            p.changed = true;
+            return vec![Event::ButtonClick];
+        }
+        Vec::new()
+    }
+
+    pub fn shulkds_pack_icon(&self, selected: bool, index: usize) -> Option<std::sync::Arc<[u8]>> {
+        self.pack_screen.as_ref()?.icon_for(selected, index)
+    }
+}
+
+/// Kind of control inside a ShulkDS dual-screen options row.
+#[derive(Clone, Debug)]
+pub enum ShulkdsOptKind {
+    Header,
+    Note,
+    Action {
+        act_idx: usize,
+        value: Option<String>,
+        has_submenu: bool,
+    },
+    Toggle {
+        act_idx: usize,
+        on: bool,
+        value_text: String,
+    },
+    Slider {
+        opt: Opt,
+        pos: f32,
+        value_text: String,
+    },
+    ShaderSlider {
+        name: String,
+        pos: f32,
+        value_text: String,
+    },
+    GraphicsSlider {
+        item: crate::graphics_ui::Item,
+        pos: f32,
+        value_text: String,
+    },
+    GraphicsToggle {
+        item: crate::graphics_ui::Item,
+        on: bool,
+        value_text: String,
+    },
+    GraphicsAction {
+        item: crate::graphics_ui::Item,
+        value_text: String,
+    },
+    Language {
+        code: String,
+        selected: bool,
+    },
+    Pack {
+        index: usize,
+        selected: bool,
+        can_toggle: bool,
+        can_up: bool,
+        can_down: bool,
+    },
+}
+
+/// One row rendered in the ShulkDS bottom-screen options menu.
+#[derive(Clone, Debug)]
+pub struct ShulkdsOptRow {
+    pub label: String,
+    pub tooltip: String,
+    pub active: bool,
+    pub preview_key: &'static str,
+    pub icon: Option<&'static str>,
+    pub badge: Option<&'static str>,
+    pub kind: ShulkdsOptKind,
+}
+
+impl ShulkdsOptRow {
+    fn header(text: &str) -> Self {
+        Self {
+            label: text.to_owned(),
+            tooltip: String::new(),
+            active: false,
+            preview_key: "",
+            icon: None,
+            badge: None,
+            kind: ShulkdsOptKind::Header,
+        }
+    }
+    fn note(text: &str) -> Self {
+        Self {
+            label: text.to_owned(),
+            tooltip: String::new(),
+            active: false,
+            preview_key: "",
+            icon: None,
+            badge: None,
+            kind: ShulkdsOptKind::Note,
+        }
+    }
+}
+
+/// Structured page snapshot exported by `OptionsUi` for ShulkDS dual-screen rendering.
+#[derive(Clone, Debug)]
+pub struct ShulkdsPageModel {
+    pub page: Page,
+    pub is_root: bool,
+    pub title: String,
+    pub description: String,
+    pub breadcrumbs: Vec<String>,
+    pub can_back: bool,
+    pub rows: Vec<ShulkdsOptRow>,
+    pub acts: Vec<Act>,
+}
+
+fn split_option_label(full: &str) -> (String, Option<String>) {
+    if let Some((k, v)) = full.split_once(": ") {
+        (k.trim().to_owned(), Some(v.trim().to_owned()))
+    } else {
+        (full.trim().to_owned(), None)
+    }
+}
+
+fn cost_badge(cost: crate::graphics_style::Cost) -> Option<&'static str> {
+    use crate::graphics_style::Cost;
+    match cost {
+        Cost::High => Some("Heavy"),
+        Cost::Medium => Some("Med"),
+        _ => None,
+    }
+}
+
+fn preview_key_for_page(page: Page) -> &'static str {
+    match page {
+        Page::Skin => "skin",
+        _ => "",
+    }
+}
+
+fn preview_key_for_opt(opt: Opt, fallback: &'static str) -> &'static str {
+    match opt {
+        Opt::RenderDistance => "render_distance",
+        Opt::Fov => "fov",
+        Opt::FovEffects => "",
+        Opt::Clouds => "clouds",
+        Opt::CloudRange => "cloud_range",
+        Opt::Gamma => "brightness",
+        Opt::Vignette => "vignette",
+        Opt::CutoutLeaves => "cutout_leaves",
+        Opt::SmoothLighting => "smooth_lighting",
+        Opt::EntityShadows => "entity_shadows",
+        Opt::BiomeBlend => "biome_blend",
+        Opt::AttackIndicator => "attack_indicator",
+        Opt::GuiScale => "gui_scale",
+        Opt::MenuBlur => "menu_blur",
+        _ => {
+            if fallback == "skin" {
+                "skin"
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+fn preview_key_for_graphics(item: crate::graphics_ui::Item) -> &'static str {
+    use crate::graphics_ui::{H, Item};
+    match item {
+        Item::Vanilla(opt) => preview_key_for_opt(opt, ""),
+        Item::Horizon(h) => match h {
+            H::Sky => "sky",
+            H::Fog => "fog",
+            H::Weather => "weather",
+            H::LeafCulling => "leaf_culling",
+            H::DitherCutoutMips => "dither_cutout_mips",
+            H::Antialiasing => "antialiasing",
+            H::FsrUpscaling => "",
+            _ => "",
+        },
+    }
+}
+
+fn preview_key_for_extra(item: crate::extras::Item, _fallback: &'static str) -> &'static str {
+    use crate::extras::Item;
+    match item {
+        Item::Fullbright => "fullbright",
+        Item::DynamicLights => "dynamic_lights",
+        Item::OwnNameTag => "own_name_tag",
+        Item::HideBlockParticles => "",
+        Item::ShulkdsClassicCrafting => "classic_crafting",
+        _ => "",
+    }
+}
+
+fn icon_for_page(page: Page) -> Option<&'static str> {
+    Some(match page {
+        Page::Video => "item/ender_eye",
+        Page::Graphics | Page::GraphicsAdvanced | Page::GraphicsHdr => "item/amethyst_shard",
+        Page::Sound | Page::Music => "item/music_disc_cat",
+        Page::Controls | Page::KeyBinds => "item/compass_16",
+        Page::Mouse => "item/feather",
+        Page::Touch => "item/spyglass",
+        Page::Controller | Page::PadBinds => "item/carrot_on_a_stick",
+        Page::Skin => "item/armor_stand",
+        Page::Language => "item/writable_book",
+        Page::Font => "item/name_tag",
+        Page::Chat => "item/paper",
+        Page::Accessibility => "item/totem_of_undying",
+        Page::Packs => "item/chest_minecart",
+        Page::Mods | Page::NativeMod(_) => "item/command_block_minecart",
+        Page::ShaderPacks | Page::ShaderOptions | Page::NativePackOptions(..) => {
+            "item/glowstone_dust"
+        }
+        Page::Horizon => "shulkds/icon_settings",
+        Page::Extras => "item/nether_star",
+        Page::Online => "item/ender_pearl",
+        Page::Credits => "item/enchanted_book",
+        Page::Agent => "item/redstone",
+        Page::Diagnostics => "item/clock_16",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -9547,12 +10572,13 @@ mod tests {
                 })
                 .collect()
         };
-        // Vanilla's Options buttons, Horizon's two in the Telemetry and Credits slots, then
-        // Credits & Attribution (WinScreen's credits).
+        // ShulkDS intentionally places Horizon/ShulkDS Settings at the top-right slot next to FOV
+        // (v1.0.9-dev.34), with Accessibility, Mods, and Credits finishing the category grid.
         let main = pushes(&mut ui);
+        assert_eq!(main.first().copied(), Some(Page::Horizon));
         assert_eq!(
             &main[main.len() - 3..],
-            [Page::Horizon, Page::Mods, Page::Credits]
+            [Page::Accessibility, Page::Mods, Page::Credits]
         );
         ui.push(Page::Horizon);
         assert_eq!(

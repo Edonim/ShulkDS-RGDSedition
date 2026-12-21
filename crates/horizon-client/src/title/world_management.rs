@@ -35,7 +35,9 @@ pub fn rename(saves: &Path, folder: &str, name: &str) -> crate::Result<()> {
 }
 
 pub(super) fn reset_icon(saves: &Path, folder: &str) -> crate::Result<()> {
-    fs::remove_file(world_path(saves, folder)?.join("icon.png"))?;
+    let dir = world_path(saves, folder)?;
+    fs::remove_file(dir.join("icon.png"))?;
+    let _ = fs::remove_file(dir.join(crate::hud::SHULKDS_WORLD_PREVIEW_FILE));
     Ok(())
 }
 

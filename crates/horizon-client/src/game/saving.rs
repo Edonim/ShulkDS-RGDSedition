@@ -8,12 +8,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+static CAPTURING_WORLD_PREVIEW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub(super) struct ClosingSave {
     pub quit: bool,
     close: bool,
     reply: Option<std::sync::mpsc::Sender<String>>,
     started: Instant,
     stage: Stage,
+    preview_path: Option<std::path::PathBuf>,
+}
+
+impl ClosingSave {
+    pub(super) fn needs_preview(&self) -> bool {
+        self.preview_path.is_some()
+    }
+
+    pub(super) fn take_preview_path(&mut self) -> Option<std::path::PathBuf> {
+        self.preview_path.take()
+    }
 }
 enum Stage {
     Generation,
@@ -46,9 +60,21 @@ impl Game<'_> {
                 reply: None,
                 started: Instant::now(),
                 stage: Stage::Quit,
+                preview_path: None,
             });
             return Ok(());
         }
+        let preview_path = if self.shulkds.config.enabled
+            && self.player.is_some()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.drawn_sections > 10)
+        {
+            self.world_preview_path.clone()
+        } else {
+            None
+        };
         if let Some(integrated) = &self.integrated {
             integrated.request_stop();
             let dh_save = (!quit)
@@ -63,6 +89,7 @@ impl Game<'_> {
                     dh_save,
                     shown: 0.05,
                 },
+                preview_path,
             });
         } else if self.remote.is_some() {
             if !quit {
@@ -78,6 +105,7 @@ impl Game<'_> {
                 reply: None,
                 started: Instant::now(),
                 stage: Stage::Quit,
+                preview_path,
             });
         } else {
             self.close_container();
@@ -90,6 +118,7 @@ impl Game<'_> {
                 reply: None,
                 started: Instant::now(),
                 stage: Stage::Generation,
+                preview_path,
             });
         }
         self.capture(false);
@@ -180,8 +209,47 @@ impl Game<'_> {
             reply: Some(reply),
             started: Instant::now(),
             stage: Stage::Generation,
+            preview_path: None,
         });
         Ok(())
+    }
+
+    /// Keep the player's first-person hand visible while hiding HUD/hotbar for world previews.
+    pub(super) fn preview_capture_active() -> bool {
+        CAPTURING_WORLD_PREVIEW.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn capture_world_preview_now(&mut self) {
+        let Some(path) = self
+            .pending_save
+            .as_mut()
+            .and_then(|s| s.take_preview_path())
+        else {
+            return;
+        };
+        if self.renderer.is_none() || self.player.is_none() {
+            return;
+        }
+        let prev_screen = std::mem::replace(&mut self.screen, super::Screen::Playing);
+        let prev_hide_gui = self.ui.hide_gui;
+        self.ui.hide_gui = true;
+        CAPTURING_WORLD_PREVIEW.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(renderer) = self.renderer.as_mut() {
+            if renderer.screenshot.is_none() {
+                renderer.screenshot = Some(horizon_client::gfx::ScreenshotRequest {
+                    path,
+                    size: Some([
+                        horizon_client::hud::SHULKDS_WORLD_PREVIEW_W,
+                        horizon_client::hud::SHULKDS_WORLD_PREVIEW_H,
+                    ]),
+                    scaled: false,
+                });
+            }
+        }
+        let _ = self.render();
+        CAPTURING_WORLD_PREVIEW.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.ui.hide_gui = prev_hide_gui;
+        self.screen = prev_screen;
     }
 
     /// `true` means the window can exit. The session lock stays in Game until
@@ -281,6 +349,13 @@ impl Game<'_> {
         })();
         match result {
             Ok(true) => {
+                if save.needs_preview() && self.renderer.is_some() && self.window.is_some() {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                    self.pending_save = Some(save);
+                    return Ok(false);
+                }
                 if let Some(reply) = save.reply.take() {
                     let _ = reply.send(serde_json::json!({ "ok": true }).to_string());
                 }

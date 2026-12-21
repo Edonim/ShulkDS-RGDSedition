@@ -576,6 +576,378 @@ pub fn decode(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
     decode_bytes(&horizon_core::prepared_files::read(path)?)
 }
 /// A PNG in memory as RGBA pixels.
+/// ShulkDS global dark-gray UI mode (mirrors `Extras::shulkds_dark_mode`).
+pub static SHULKDS_DARK_MODE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True when ShulkDS Dark Mode is enabled.
+#[inline]
+pub fn shulkds_dark_mode() -> bool {
+    SHULKDS_DARK_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Update ShulkDS Dark Mode state from `Extras::shulkds_dark_mode`.
+#[inline]
+pub fn set_shulkds_dark_mode(enabled: bool) {
+    SHULKDS_DARK_MODE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// ShulkDS active UI flag (mirrors `Game::shulkds.config.enabled`).
+/// Defaults to `false` so vanilla/disabled runs never inherit Legacy4J dialog frames.
+pub static SHULKDS_UI_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// True when ShulkDS dual-screen UI theming is active.
+#[inline]
+pub fn shulkds_ui_active() -> bool {
+    SHULKDS_UI_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Update ShulkDS active UI theming state.
+#[inline]
+pub fn set_shulkds_ui_active(enabled: bool) {
+    SHULKDS_UI_ACTIVE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+fn mul_rgba(color: u32, tint: u32) -> u32 {
+    if color == u32::MAX {
+        return tint;
+    }
+    let a = color.to_le_bytes();
+    let b = tint.to_le_bytes();
+    u32::from_le_bytes([
+        ((a[0] as u16 * b[0] as u16 + 127) / 255) as u8,
+        ((a[1] as u16 * b[1] as u16 + 127) / 255) as u8,
+        ((a[2] as u16 * b[2] as u16 + 127) / 255) as u8,
+        ((a[3] as u16 * b[3] as u16 + 127) / 255) as u8,
+    ])
+}
+
+/// Map a Legacy4J sprite name to its dedicated crisp dark-mode PNG asset.
+fn legacy_dark_sprite_name(sprite: &str) -> Option<&'static str> {
+    Some(match sprite {
+        "legacy/tiles/panel" => "legacy_dark/tiles/panel",
+        "legacy/tiles/small_panel" => "legacy_dark/tiles/small_panel",
+        "legacy/tiles/creative_panel" => "legacy_dark/tiles/creative_panel",
+        "legacy/tiles/high_tab_left" => "legacy_dark/tiles/high_tab_left",
+        "legacy/tiles/high_tab_middle" => "legacy_dark/tiles/high_tab_middle",
+        "legacy/tiles/high_tab_right" => "legacy_dark/tiles/high_tab_right",
+        "legacy/tiles/low_tab" => "legacy_dark/tiles/low_tab",
+        "legacy/tiles/panel_recess" => "legacy_dark/tiles/panel_recess",
+        "legacy/tiles/square_recessed_panel" => "legacy_dark/tiles/square_recessed_panel",
+        "legacy/tiles/entity_panel" => "legacy_dark/tiles/entity_panel",
+        "legacy/tiles/square_entity_panel" => "legacy_dark/tiles/square_entity_panel",
+        "legacy/container/icon_holder" => "legacy_dark/container/icon_holder",
+        "legacy/container/sizeable_icon_holder" => "legacy_dark/container/sizeable_icon_holder",
+        "legacy/container/gray_icon_holder" => "legacy_dark/container/gray_icon_holder",
+        "legacy/container/red_icon_holder" => "legacy_dark/container/red_icon_holder",
+        "legacy/container/crafter_slot" => "legacy_dark/container/crafter_slot",
+        "legacy/container/disabled_crafter_slot" => "legacy_dark/container/disabled_crafter_slot",
+        "legacy/container/non_interactive_result_slot" => {
+            "legacy_dark/container/non_interactive_result_slot"
+        }
+        "legacy/container/brewing_slots" => "legacy_dark/container/brewing_slots",
+        "legacy/container/brewing_coil_flame" => "legacy_dark/container/brewing_coil_flame",
+        "legacy/container/crafting_selection" => "legacy_dark/container/crafting_selection",
+        "legacy/container/crafting_2_slots_selection" => {
+            "legacy_dark/container/crafting_2_slots_selection"
+        }
+        "legacy/container/head_slot" => "legacy_dark/container/head_slot",
+        "legacy/container/armor_slot" => "legacy_dark/container/armor_slot",
+        "legacy/container/legs_slot" => "legacy_dark/container/legs_slot",
+        "legacy/container/feet_slot" => "legacy_dark/container/feet_slot",
+        "legacy/container/shield_slot" => "legacy_dark/container/shield_slot",
+        "legacy/container/chest_slot" => "legacy_dark/container/chest_slot",
+        "legacy/container/saddle_slot" => "legacy_dark/container/saddle_slot",
+        "legacy/container/llama_armor_slot" => "legacy_dark/container/llama_armor_slot",
+        "legacy/container/enchanting_slot" => "legacy_dark/container/enchanting_slot",
+        "legacy/container/brewing_fuel_slot" => "legacy_dark/container/brewing_fuel_slot",
+        "legacy/container/arrow" => "legacy_dark/container/arrow",
+        "legacy/container/small_arrow" => "legacy_dark/container/small_arrow",
+        "legacy/container/lit" => "legacy_dark/container/lit",
+        "legacy/container/combiner_plus" => "legacy_dark/container/combiner_plus",
+        _ => return None,
+    })
+}
+
+/// Resolve a sprite name and tint for Dark Mode: swaps Legacy4J sprites to their
+/// dedicated `legacy_dark/` assets with crisp bevels, or falls back to tinting.
+#[inline]
+pub fn dark_mode_sprite<'a>(sprite: &'a str, color: u32) -> (&'a str, u32) {
+    if !shulkds_dark_mode() {
+        return (sprite, color);
+    }
+    if let Some(dark) = legacy_dark_sprite_name(sprite) {
+        return (dark, color);
+    }
+    (sprite, dark_mode_sprite_tint(sprite, color))
+}
+
+/// Apply dark-gray theme tinting to light-gray UI chrome sprites when Dark Mode is enabled.
+#[inline]
+pub fn dark_mode_sprite_tint(sprite: &str, color: u32) -> u32 {
+    if !shulkds_dark_mode() {
+        return color;
+    }
+    let tint = if sprite.starts_with("legacy/tiles/panel_recess")
+        || sprite.starts_with("legacy/tiles/entity_panel")
+        || sprite.starts_with("legacy/tiles/square_entity_panel")
+        || sprite.starts_with("legacy/tiles/square_recessed_panel")
+    {
+        // Recessed wells (`#8B8B8B`) -> deep charcoal (`#303135`).
+        u32::from_le_bytes([88, 90, 96, 255])
+    } else if sprite.starts_with("legacy/tiles/") {
+        // Outer light-gray panels & tabs (`#C6C6C6`) -> sleek dark gray (`#3A3C41`).
+        u32::from_le_bytes([76, 78, 84, 255])
+    } else if sprite.starts_with("legacy/container/")
+        || sprite.starts_with("gui/sprites/container/")
+        || sprite.starts_with("gui/container/")
+    {
+        // Keep flames, arrows, bubbles, highlights, warnings, and slot icons vibrant.
+        let keep_bright = sprite.contains("highlight")
+            || sprite.contains("selection")
+            || sprite.contains("arrow")
+            || sprite.contains("progress")
+            || sprite.contains("burn")
+            || sprite.contains("lit")
+            || sprite.contains("fuel")
+            || sprite.contains("bubble")
+            || sprite.contains("warning")
+            || sprite.contains("padlock")
+            || sprite.contains("error")
+            || (sprite.contains("icon") && !sprite.contains("icon_holder"))
+            || sprite.contains("experience_bar");
+        if keep_bright {
+            return color;
+        }
+        u32::from_le_bytes([94, 96, 104, 255])
+    } else if sprite.starts_with("gui/sprites/widget/button_highlighted")
+        || sprite.starts_with("gui/sprites/widget/tab_highlighted")
+    {
+        u32::from_le_bytes([188, 194, 210, 255])
+    } else if sprite.starts_with("gui/sprites/widget/button")
+        || sprite.starts_with("gui/sprites/widget/tab")
+    {
+        u32::from_le_bytes([158, 162, 172, 255])
+    } else {
+        return color;
+    };
+    mul_rgba(color, tint)
+}
+
+/// Flip unshadowed dark-gray panel heading text to readable soft white in Dark Mode.
+#[inline]
+pub fn dark_mode_text_color(color: u32, shadow: bool) -> u32 {
+    if !shulkds_dark_mode() || shadow {
+        return color;
+    }
+    let [r, g, b, a] = color.to_le_bytes();
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    // Skip near-black text (`max_c < 24`) so unshadowed black outlines (such as
+    // the XP level number) stay black instead of turning white in Dark Mode.
+    if a == 255 && (24..=112).contains(&max_c) && (max_c - min_c) <= 14 {
+        u32::from_le_bytes([228, 230, 236, 255])
+    } else {
+        color
+    }
+}
+
+/// Shared atlas slot for ShulkDS dual-screen settings preview screenshots.
+pub const SHULKDS_OPTION_PREVIEW_SPRITE: &str = "shulkds/options_preview";
+/// Second reusable atlas slot used to crossfade full-frame settings preview pairs.
+pub const SHULKDS_OPTION_PREVIEW_B_SPRITE: &str = "shulkds/options_preview_b";
+/// Width of the ShulkDS settings preview patch slot in pixels.
+pub const SHULKDS_OPTION_PREVIEW_W: u32 = 512;
+/// Height of the ShulkDS settings preview patch slot in pixels.
+pub const SHULKDS_OPTION_PREVIEW_H: u32 = 288;
+/// Shared atlas slot for ShulkDS widescreen world preview screenshots.
+pub const SHULKDS_WORLD_PREVIEW_SPRITE: &str = "shulkds/world_preview";
+/// Width of the ShulkDS widescreen world preview image in pixels.
+pub const SHULKDS_WORLD_PREVIEW_W: u32 = 480;
+/// Height of the ShulkDS widescreen world preview image in pixels.
+pub const SHULKDS_WORLD_PREVIEW_H: u32 = 270;
+/// File name inside a world save directory for the widescreen preview PNG.
+pub const SHULKDS_WORLD_PREVIEW_FILE: &str = "shulkds_preview.png";
+
+/// Decode a bundled ShulkDS in-game settings preview image by key.
+pub fn shulkds_option_preview_rgba(id: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes: &[u8] = match id {
+        "render_distance" => {
+            include_bytes!("../assets/shulkds/options_previews/render_distance.png")
+        }
+        "fov" => include_bytes!("../assets/shulkds/options_previews/fov.png"),
+        "clouds" => include_bytes!("../assets/shulkds/options_previews/clouds.png"),
+        "cloud_range" => include_bytes!("../assets/shulkds/options_previews/cloud_range.png"),
+        "sky" => include_bytes!("../assets/shulkds/options_previews/sky.png"),
+        "fog" => include_bytes!("../assets/shulkds/options_previews/fog.png"),
+        "vignette" => include_bytes!("../assets/shulkds/options_previews/vignette.png"),
+        "resolution_scale" => {
+            include_bytes!("../assets/shulkds/options_previews/resolution_scale.png")
+        }
+        "brightness" => include_bytes!("../assets/shulkds/options_previews/brightness.png"),
+        "fullbright" => include_bytes!("../assets/shulkds/options_previews/fullbright.png"),
+        "dynamic_lights" => include_bytes!("../assets/shulkds/options_previews/dynamic_lights.png"),
+        "cutout_leaves" => include_bytes!("../assets/shulkds/options_previews/cutout_leaves.png"),
+        "smooth_lighting" => include_bytes!("../assets/shulkds/options_previews/smooth_lighting.png"),
+        "leaf_culling" => include_bytes!("../assets/shulkds/options_previews/leaf_culling.png"),
+        "mipmaps" => include_bytes!("../assets/shulkds/options_previews/mipmaps.png"),
+        "dither_cutout_mips" => {
+            include_bytes!("../assets/shulkds/options_previews/dither_cutout_mips.png")
+        }
+        "antialiasing" => include_bytes!("../assets/shulkds/options_previews/antialiasing.png"),
+        "entity_shadows" => include_bytes!("../assets/shulkds/options_previews/entity_shadows.png"),
+        "entity_distance" => {
+            include_bytes!("../assets/shulkds/options_previews/entity_distance.png")
+        }
+        "biome_blend" => include_bytes!("../assets/shulkds/options_previews/biome_blend.png"),
+        "particles" => include_bytes!("../assets/shulkds/options_previews/particles.png"),
+        "weather" => include_bytes!("../assets/shulkds/options_previews/weather.png"),
+        "improved_transparency" => {
+            include_bytes!("../assets/shulkds/options_previews/improved_transparency.png")
+        }
+        "high_contrast_outline" => {
+            include_bytes!("../assets/shulkds/options_previews/high_contrast_outline.png")
+        }
+        "glint_strength" => include_bytes!("../assets/shulkds/options_previews/glint_strength.png"),
+        "attack_indicator" => {
+            include_bytes!("../assets/shulkds/options_previews/attack_indicator.png")
+        }
+        "gui_scale" => include_bytes!("../assets/shulkds/options_previews/gui_scale.png"),
+        "menu_blur" => include_bytes!("../assets/shulkds/options_previews/menu_blur.png"),
+        "high_contrast" => include_bytes!("../assets/shulkds/options_previews/high_contrast.png"),
+        "dark_mode" => include_bytes!("../assets/shulkds/options_previews/dark_mode.png"),
+        "own_name_tag" => include_bytes!("../assets/shulkds/options_previews/own_name_tag.png"),
+        "classic_inventory" => {
+            include_bytes!("../assets/shulkds/options_previews/classic_inventory.png")
+        }
+        "classic_crafting" => {
+            include_bytes!("../assets/shulkds/options_previews/classic_crafting.png")
+        }
+        "skin" => include_bytes!("../assets/shulkds/options_previews/skin.png"),
+        _ => return None,
+    };
+    decode_bytes(bytes)
+        .ok()
+        .filter(|(w, h, _)| *w == SHULKDS_OPTION_PREVIEW_W && *h == SHULKDS_OPTION_PREVIEW_H)
+}
+
+/// True when a ShulkDS settings preview has full-frame A/B crossfade assets.
+pub fn shulkds_option_preview_has_fade(id: &str) -> bool {
+    matches!(
+        id,
+        "antialiasing"
+            | "biome_blend"
+            | "brightness"
+            | "cloud_range"
+            | "clouds"
+            | "cutout_leaves"
+            | "entity_distance"
+            | "entity_shadows"
+            | "fog"
+            | "fov"
+            | "leaf_culling"
+            | "menu_blur"
+            | "mipmaps"
+            | "render_distance"
+            | "resolution_scale"
+            | "sky"
+            | "smooth_lighting"
+            | "weather"
+    )
+}
+
+/// Decode the full-frame A/B crossfade pair for a ShulkDS settings preview.
+pub fn shulkds_option_preview_fade_pair_rgba(id: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (bytes_a, bytes_b): (&[u8], &[u8]) = match id {
+        "antialiasing" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/antialiasing_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/antialiasing_b.png"),
+        ),
+        "biome_blend" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/biome_blend_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/biome_blend_b.png"),
+        ),
+        "brightness" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/brightness_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/brightness_b.png"),
+        ),
+        "cloud_range" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/cloud_range_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/cloud_range_b.png"),
+        ),
+        "clouds" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/clouds_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/clouds_b.png"),
+        ),
+        "cutout_leaves" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/cutout_leaves_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/cutout_leaves_b.png"),
+        ),
+        "smooth_lighting" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/smooth_lighting_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/smooth_lighting_b.png"),
+        ),
+        "entity_distance" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/entity_distance_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/entity_distance_b.png"),
+        ),
+        "entity_shadows" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/entity_shadows_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/entity_shadows_b.png"),
+        ),
+        "fog" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/fog_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/fog_b.png"),
+        ),
+        "fov" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/fov_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/fov_b.png"),
+        ),
+        "leaf_culling" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/leaf_culling_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/leaf_culling_b.png"),
+        ),
+        "menu_blur" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/menu_blur_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/menu_blur_b.png"),
+        ),
+        "mipmaps" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/mipmaps_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/mipmaps_b.png"),
+        ),
+        "render_distance" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/render_distance_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/render_distance_b.png"),
+        ),
+        "resolution_scale" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/resolution_scale_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/resolution_scale_b.png"),
+        ),
+        "sky" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/sky_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/sky_b.png"),
+        ),
+        "weather" => (
+            include_bytes!("../assets/shulkds/options_previews/fade/weather_a.png"),
+            include_bytes!("../assets/shulkds/options_previews/fade/weather_b.png"),
+        ),
+        _ => return None,
+    };
+    let (wa, ha, rgba_a) = decode_bytes(bytes_a).ok()?;
+    let (wb, hb, rgba_b) = decode_bytes(bytes_b).ok()?;
+    if wa == SHULKDS_OPTION_PREVIEW_W
+        && ha == SHULKDS_OPTION_PREVIEW_H
+        && wb == SHULKDS_OPTION_PREVIEW_W
+        && hb == SHULKDS_OPTION_PREVIEW_H
+    {
+        Some((rgba_a, rgba_b))
+    } else {
+        None
+    }
+}
+
 pub fn decode_bytes(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
     decoder.ignore_checksums(true);
@@ -1523,6 +1895,26 @@ impl HudAtlas {
             1024,
             vec![0; 2048 * 1024 * 4],
         ));
+        // ShulkDS dual-screen settings: reusable dynamic slots for in-game previews & crossfades.
+        images.push((
+            SHULKDS_OPTION_PREVIEW_SPRITE.into(),
+            SHULKDS_OPTION_PREVIEW_W,
+            SHULKDS_OPTION_PREVIEW_H,
+            vec![0; (SHULKDS_OPTION_PREVIEW_W * SHULKDS_OPTION_PREVIEW_H * 4) as usize],
+        ));
+        images.push((
+            SHULKDS_OPTION_PREVIEW_B_SPRITE.into(),
+            SHULKDS_OPTION_PREVIEW_W,
+            SHULKDS_OPTION_PREVIEW_H,
+            vec![0; (SHULKDS_OPTION_PREVIEW_W * SHULKDS_OPTION_PREVIEW_H * 4) as usize],
+        ));
+        // ShulkDS singleplayer: single reusable dynamic slot for widescreen world previews.
+        images.push((
+            SHULKDS_WORLD_PREVIEW_SPRITE.into(),
+            SHULKDS_WORLD_PREVIEW_W,
+            SHULKDS_WORLD_PREVIEW_H,
+            vec![0; (SHULKDS_WORLD_PREVIEW_W * SHULKDS_WORLD_PREVIEW_H * 4) as usize],
+        ));
         // Legacy4J UI sprites embedded for ShulkDS bottom-screen & controller menus.
         let legacy_sprites: &[(&str, &[u8])] = &[
             (
@@ -1857,6 +2249,155 @@ impl HudAtlas {
                 "shulkds/virtual_mouse",
                 include_bytes!("../assets/shulkds/virtual_mouse.png"),
             ),
+            (
+                "shulkds/icon_settings",
+                include_bytes!("../assets/shulkds/icon_settings.png"),
+            ),
+            // Dedicated crisp dark-mode Legacy4J UI sprites.
+            (
+                "legacy_dark/tiles/panel",
+                include_bytes!("../assets/legacy_dark/tiles/panel.png"),
+            ),
+            (
+                "legacy_dark/tiles/small_panel",
+                include_bytes!("../assets/legacy_dark/tiles/small_panel.png"),
+            ),
+            (
+                "legacy_dark/tiles/creative_panel",
+                include_bytes!("../assets/legacy_dark/tiles/creative_panel.png"),
+            ),
+            (
+                "legacy_dark/tiles/high_tab_left",
+                include_bytes!("../assets/legacy_dark/tiles/high_tab_left.png"),
+            ),
+            (
+                "legacy_dark/tiles/high_tab_middle",
+                include_bytes!("../assets/legacy_dark/tiles/high_tab_middle.png"),
+            ),
+            (
+                "legacy_dark/tiles/high_tab_right",
+                include_bytes!("../assets/legacy_dark/tiles/high_tab_right.png"),
+            ),
+            (
+                "legacy_dark/tiles/low_tab",
+                include_bytes!("../assets/legacy_dark/tiles/low_tab.png"),
+            ),
+            (
+                "legacy_dark/tiles/panel_recess",
+                include_bytes!("../assets/legacy_dark/tiles/panel_recess.png"),
+            ),
+            (
+                "legacy_dark/tiles/square_recessed_panel",
+                include_bytes!("../assets/legacy_dark/tiles/square_recessed_panel.png"),
+            ),
+            (
+                "legacy_dark/tiles/entity_panel",
+                include_bytes!("../assets/legacy_dark/tiles/entity_panel.png"),
+            ),
+            (
+                "legacy_dark/tiles/square_entity_panel",
+                include_bytes!("../assets/legacy_dark/tiles/square_entity_panel.png"),
+            ),
+            (
+                "legacy_dark/container/icon_holder",
+                include_bytes!("../assets/legacy_dark/container/icon_holder.png"),
+            ),
+            (
+                "legacy_dark/container/sizeable_icon_holder",
+                include_bytes!("../assets/legacy_dark/container/sizeable_icon_holder.png"),
+            ),
+            (
+                "legacy_dark/container/gray_icon_holder",
+                include_bytes!("../assets/legacy_dark/container/gray_icon_holder.png"),
+            ),
+            (
+                "legacy_dark/container/red_icon_holder",
+                include_bytes!("../assets/legacy_dark/container/red_icon_holder.png"),
+            ),
+            (
+                "legacy_dark/container/crafter_slot",
+                include_bytes!("../assets/legacy_dark/container/crafter_slot.png"),
+            ),
+            (
+                "legacy_dark/container/disabled_crafter_slot",
+                include_bytes!("../assets/legacy_dark/container/disabled_crafter_slot.png"),
+            ),
+            (
+                "legacy_dark/container/non_interactive_result_slot",
+                include_bytes!("../assets/legacy_dark/container/non_interactive_result_slot.png"),
+            ),
+            (
+                "legacy_dark/container/brewing_slots",
+                include_bytes!("../assets/legacy_dark/container/brewing_slots.png"),
+            ),
+            (
+                "legacy_dark/container/brewing_coil_flame",
+                include_bytes!("../assets/legacy_dark/container/brewing_coil_flame.png"),
+            ),
+            (
+                "legacy_dark/container/crafting_selection",
+                include_bytes!("../assets/legacy_dark/container/crafting_selection.png"),
+            ),
+            (
+                "legacy_dark/container/crafting_2_slots_selection",
+                include_bytes!("../assets/legacy_dark/container/crafting_2_slots_selection.png"),
+            ),
+            (
+                "legacy_dark/container/head_slot",
+                include_bytes!("../assets/legacy_dark/container/head_slot.png"),
+            ),
+            (
+                "legacy_dark/container/armor_slot",
+                include_bytes!("../assets/legacy_dark/container/armor_slot.png"),
+            ),
+            (
+                "legacy_dark/container/legs_slot",
+                include_bytes!("../assets/legacy_dark/container/legs_slot.png"),
+            ),
+            (
+                "legacy_dark/container/feet_slot",
+                include_bytes!("../assets/legacy_dark/container/feet_slot.png"),
+            ),
+            (
+                "legacy_dark/container/shield_slot",
+                include_bytes!("../assets/legacy_dark/container/shield_slot.png"),
+            ),
+            (
+                "legacy_dark/container/chest_slot",
+                include_bytes!("../assets/legacy_dark/container/chest_slot.png"),
+            ),
+            (
+                "legacy_dark/container/saddle_slot",
+                include_bytes!("../assets/legacy_dark/container/saddle_slot.png"),
+            ),
+            (
+                "legacy_dark/container/llama_armor_slot",
+                include_bytes!("../assets/legacy_dark/container/llama_armor_slot.png"),
+            ),
+            (
+                "legacy_dark/container/enchanting_slot",
+                include_bytes!("../assets/legacy_dark/container/enchanting_slot.png"),
+            ),
+            (
+                "legacy_dark/container/brewing_fuel_slot",
+                include_bytes!("../assets/legacy_dark/container/brewing_fuel_slot.png"),
+            ),
+            (
+                "legacy_dark/container/arrow",
+                include_bytes!("../assets/legacy_dark/container/arrow.png"),
+            ),
+            (
+                "legacy_dark/container/small_arrow",
+                include_bytes!("../assets/legacy_dark/container/small_arrow.png"),
+            ),
+            (
+                "legacy_dark/container/lit",
+                include_bytes!("../assets/legacy_dark/container/lit.png"),
+            ),
+            (
+                "legacy_dark/container/combiner_plus",
+                include_bytes!("../assets/legacy_dark/container/combiner_plus.png"),
+            ),
         ];
         for &(name, bytes) in legacy_sprites {
             if let Ok((w, h, rgba)) = decode_bytes(bytes) {
@@ -1880,7 +2421,7 @@ impl HudAtlas {
     pub fn boot() -> Self {
         let (width, height) = (1024, 1024);
         let text_rows = 512;
-        let glyph_top = text_rows + 4;
+        let logo_top = text_rows + 8;
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         // The white sprite the fills and the font's underline pass sample.
         for row in 0..4 {
@@ -1898,12 +2439,32 @@ impl HudAtlas {
         let mut sprites = HashMap::new();
         sprites.insert(
             "horizon/white".into(),
-            rect(0, text_rows, 4, glyph_top, 4, 4),
+            rect(0, text_rows, 4, text_rows + 4, 4, 4),
         );
         sprites.insert(
             "horizon/ui-text".into(),
             rect(0, 0, width, text_rows, width, text_rows),
         );
+        // Embed the ShulkDS loading logo into the boot atlas so frame 1 shows
+        // the exact loading screen with no intermediate text boot screen.
+        let mut glyph_top = text_rows + 4;
+        if let Ok((lw, lh, rgba)) =
+            decode_bytes(include_bytes!("../assets/shulkds/logo_loading.png"))
+            && lw <= width
+            && logo_top + lh + 4 <= height
+        {
+            for row in 0..lh as usize {
+                let src_at = row * lw as usize * 4;
+                let dst_at = ((logo_top as usize + row) * width as usize) * 4;
+                pixels[dst_at..dst_at + lw as usize * 4]
+                    .copy_from_slice(&rgba[src_at..src_at + lw as usize * 4]);
+            }
+            sprites.insert(
+                "shulkds/logo_loading".into(),
+                rect(0, logo_top, lw, logo_top + lh, lw, lh),
+            );
+            glyph_top = logo_top + lh + 4;
+        }
         let white = sprites["horizon/white"];
         Self {
             revision: Self::next_revision(),
@@ -3000,8 +3561,9 @@ impl HudBatch {
         );
     }
     pub fn sprite(&mut self, atlas: &HudAtlas, name: &str, x: f32, y: f32) {
-        if let Some(r) = atlas.sprites.get(name).copied() {
-            self.rect_uv(x, y, r.w as f32, r.h as f32, r, u32::MAX);
+        let (draw_name, color) = dark_mode_sprite(name, u32::MAX);
+        if let Some(r) = atlas.sprites.get(draw_name).copied() {
+            self.rect_uv(x, y, r.w as f32, r.h as f32, r, color);
         }
     }
     pub fn sprite_scaled(
@@ -3014,7 +3576,8 @@ impl HudBatch {
         h: f32,
         color: u32,
     ) {
-        if let Some(r) = atlas.sprites.get(name).copied() {
+        let (draw_name, color) = dark_mode_sprite(name, color);
+        if let Some(r) = atlas.sprites.get(draw_name).copied() {
             self.rect_uv(x, y, w, h, r, color);
         }
     }
@@ -3259,6 +3822,11 @@ impl HudBatch {
         // Language.getVisualOrder: shaped and reordered for right-to-left text.
         let text = crate::bidi::visual(&text);
         let font = &atlas.font;
+        let color = if world {
+            color
+        } else {
+            dark_mode_text_color(color, shadow)
+        };
         let alpha = (color >> 24) as u8;
         let mut glyphs = Vec::new();
         let mut cursor = x;

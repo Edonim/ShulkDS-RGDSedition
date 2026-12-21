@@ -492,15 +492,33 @@ pub fn draw_shulkds_loading_overlay(
     line: &str,
     progress: f32,
 ) {
+    draw_shulkds_loading_overlay_alpha(batch, atlas, line, progress, 1.0);
+}
+
+/// ShulkDS loading overlay with configurable opacity (`0.0..=1.0`) for smooth fade-out.
+pub fn draw_shulkds_loading_overlay_alpha(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    line: &str,
+    progress: f32,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 {
+        return;
+    }
+    let alpha_u8 = (a * 255.0).round() as u8;
+    let tint = (u32::from(alpha_u8) << 24) | 0x00FF_FFFF;
+    let bg = (u32::from(alpha_u8) << 24) | (SHULKDS_LOADING_BACKGROUND & 0x00FF_FFFF);
     let (w, h) = (batch.width, batch.height);
-    batch.fill(atlas, 0.0, 0.0, w, h, SHULKDS_LOADING_BACKGROUND);
+    batch.fill(atlas, 0.0, 0.0, w, h, bg);
     if let Some(r) = atlas.sprites.get(SHULKDS_LOADING_LOGO).copied() {
         let aspect = r.h as f32 / (r.w.max(1) as f32);
         let logo_w = (w * 0.62).min(h * 1.8).round().max(1.0);
         let logo_h = (logo_w * aspect).round().max(1.0);
         let lx = ((w - logo_w) * 0.5).round();
         let ly = (h * 0.45 - logo_h * 0.5).round();
-        batch.rect_uv(lx, ly, logo_w, logo_h, r, u32::MAX);
+        batch.rect_uv(lx, ly, logo_w, logo_h, r, tint);
     }
     let (_, _, half_width, _) = logo_layout(w, h);
     let bar_y = (f64::from(h) * 0.8325) as i32;
@@ -512,12 +530,11 @@ pub fn draw_shulkds_loading_overlay(
         bar_y + 5,
     ];
     let filled = (((x1 - x0) - 2) as f32 * progress.clamp(0.0, 1.0)).ceil() as i32;
-    let white = u32::MAX;
-    fill_corners(batch, atlas, [x0 + 2, y0 + 2, x0 + filled, y1 - 2], white);
-    fill_corners(batch, atlas, [x0 + 1, y0, x1 - 1, y0 + 1], white);
-    fill_corners(batch, atlas, [x0 + 1, y1, x1 - 1, y1 - 1], white);
-    fill_corners(batch, atlas, [x0, y0, x0 + 1, y1], white);
-    fill_corners(batch, atlas, [x1, y0, x1 - 1, y1], white);
+    fill_corners(batch, atlas, [x0 + 2, y0 + 2, x0 + filled, y1 - 2], tint);
+    fill_corners(batch, atlas, [x0 + 1, y0, x1 - 1, y0 + 1], tint);
+    fill_corners(batch, atlas, [x0 + 1, y1, x1 - 1, y1 - 1], tint);
+    fill_corners(batch, atlas, [x0, y0, x0 + 1, y1], tint);
+    fill_corners(batch, atlas, [x1, y0, x1 - 1, y1], tint);
     let text = Text::literal(line);
     let tw = atlas.font.width_text(&text) as i32;
     let text_top = (y0 - 9 - 3) as f32;
@@ -526,7 +543,7 @@ pub fn draw_shulkds_loading_overlay(
         &text,
         (x_center - tw / 2) as f32,
         text_top,
-        white,
+        tint,
         true,
     );
 }

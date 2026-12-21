@@ -219,12 +219,25 @@ impl Game<'_> {
         ui.minecart_improvements = minecart_improvements;
         let root = self.options.resources.clone();
         ui.languages = lang::available(&[&root]);
+        self.shulkds_options.reset_on_open();
         self.refresh_pack_lists();
+    }
+    pub(super) fn close_options(&mut self) {
+        let mut events = vec![Event::ButtonClick];
+        for _ in 0..8 {
+            let step = self.ui.options.back(&mut self.settings);
+            let closing = step.contains(&Event::Close);
+            events.extend(step);
+            if closing {
+                break;
+            }
+        }
+        let _ = self.handle_option_events(events);
     }
     /// While the resource pack screen is open, `resourcepacks/` is looked at once a second
     /// and the list found again when its packs changed (`PackSelectionScreen.tick`'s
     /// watcher).
-    fn watch_pack_folder(&mut self) {
+    pub(super) fn watch_pack_folder(&mut self) {
         if !self.ui.options.resource_packs_open() {
             self.pack_folder = None;
             return;
@@ -233,7 +246,7 @@ impl Game<'_> {
         if self
             .pack_folder
             .as_ref()
-            .is_some_and(|(at, _)| now.duration_since(*at).as_secs_f32() < 1.0)
+            .is_some_and(|(at, _)| now.duration_since(*at).as_secs_f32() < 5.0)
         {
             return;
         }
@@ -545,6 +558,11 @@ impl Game<'_> {
                 Event::Credits => self.open_win_screen(false, super::win::Finish::Options),
                 Event::Narrator => self.narrator_status_changed(),
                 Event::CheckUpdates => self.trigger_check_updates(),
+                Event::OpenFriends => {
+                    if !self.external_server() {
+                        self.screen = super::Screen::Friends;
+                    }
+                }
             }
         }
         for action in self.ui.options.take_skin_actions() {

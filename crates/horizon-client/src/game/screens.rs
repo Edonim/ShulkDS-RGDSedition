@@ -97,7 +97,14 @@ fn pause_buttons_at(
         v.push((x0 + 4.0, y_start + step * 2.0, 204.0, "", 14, true));
     } else if links {
         // CommonDialogData.computeExternalTitle of Dialogs.SERVER_LINKS.
-        v.push((x0 + 4.0, y_start + step * 2.0, 204.0, "menu.server_links", 11, true));
+        v.push((
+            x0 + 4.0,
+            y_start + step * 2.0,
+            204.0,
+            "menu.server_links",
+            11,
+            true,
+        ));
     }
     if split {
         let y = y_start + step * 2.0 + if row3 { step } else { 0.0 };
@@ -159,29 +166,57 @@ fn legacy_pause_buttons_at(
     h: f32,
     remote: bool,
 ) -> Vec<(f32, f32, f32, &'static str, u8, bool)> {
-    let rows: &[(&'static str, u8)] = &[
-        ("menu.returnToGame", 0),
-        ("menu.options", 1),
-        ("gui.stats", 3),
-        ("gui.advancements", 4),
-        ("options.worldOptions.button", 9),
-        (
-            if remote {
-                "menu.disconnect"
-            } else {
-                "menu.returnToMenu"
-            },
-            2,
-        ),
-    ];
     let step = if h < 165.0 { 22.0 } else { 25.0 };
-    let total_h = (rows.len() - 1) as f32 * step + 20.0;
+    let total_rows = 6;
+    let total_h = (total_rows - 1) as f32 * step + 20.0;
     let x0 = ox + ((w - 200.0) * 0.5).floor();
     let y0 = oy + ((h - total_h) * 0.5).floor().max(6.0);
-    rows.iter()
-        .enumerate()
-        .map(|(i, &(key, id))| (x0, y0 + i as f32 * step, 200.0, key, id, true))
-        .collect()
+    let mut out = vec![
+        (x0, y0, 200.0, "menu.returnToGame", 0, true),
+        (x0, y0 + step, 200.0, "menu.options", 1, true),
+        (x0, y0 + step * 2.0, 200.0, "gui.stats", 3, true),
+        (x0, y0 + step * 3.0, 200.0, "gui.advancements", 4, true),
+    ];
+    if remote {
+        out.push((
+            x0,
+            y0 + step * 4.0,
+            200.0,
+            "options.worldOptions.button",
+            9,
+            true,
+        ));
+    } else {
+        out.push((
+            x0,
+            y0 + step * 4.0,
+            98.0,
+            "options.worldOptions.button",
+            9,
+            true,
+        ));
+        out.push((
+            x0 + 102.0,
+            y0 + step * 4.0,
+            98.0,
+            "horizon.friends.title",
+            10,
+            true,
+        ));
+    }
+    out.push((
+        x0,
+        y0 + step * 5.0,
+        200.0,
+        if remote {
+            "menu.disconnect"
+        } else {
+            "menu.returnToMenu"
+        },
+        2,
+        true,
+    ));
+    out
 }
 
 fn death_buttons_at(
@@ -211,11 +246,12 @@ fn death_buttons_at(
     }
     // DeathScreen.init: `width / 2 - 100`, `height / 4 + 72` and `+ 96`, in
     // int GUI pixels.
-    let y = oy + if h < 220.0 {
-        ((h - 120.0) * 0.5).max(10.0).floor()
-    } else {
-        (h.ceil() / 4.0).floor()
-    };
+    let y = oy
+        + if h < 220.0 {
+            ((h - 120.0) * 0.5).max(10.0).floor()
+        } else {
+            (h.ceil() / 4.0).floor()
+        };
     [
         (x, y + 72.0, respawn, 0),
         (x, y + 96.0, "deathScreen.titleScreen", 1),
@@ -303,9 +339,13 @@ impl Game<'_> {
                 split,
             )
         };
+        let hovered_id = buttons
+            .iter()
+            .find(|(x, y, bw, _, _, active)| *active && ui::hovered(self.cursor, *x, *y, *bw, 20.0))
+            .map(|(_, _, _, _, id, _)| *id);
+        let highlighted_id = hovered_id.or(self.pause_focus);
         for (x, y, bw, key, id, active) in buttons {
-            let is_focused = self.pause_focus == Some(id);
-            let hover = active && (ui::hovered(self.cursor, x, y, bw, 20.0) || is_focused);
+            let hover = active && highlighted_id == Some(id);
             let label = match (id, &additions) {
                 (14, Some((label, _))) => label.clone(),
                 _ if self.options.split_guest && key == "menu.disconnect" => {
@@ -341,6 +381,7 @@ impl Game<'_> {
             3 => self.open_stats(),
             4 => self.open_advancements(true),
             9 => self.open_world_options(),
+            10 => self.screen = Screen::Friends,
             // DialogConnectionAccess.openDialog(Dialogs.SERVER_LINKS).
             11 => {
                 self.links_ui.scroll = 0.0;
@@ -448,6 +489,7 @@ impl Game<'_> {
                     }
                 };
                 self.pause_focus = next;
+                self.cursor = (-1000.0, -1000.0);
             }
             KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight => {
                 let rects: Vec<(u8, f32, f32, f32)> = buttons
@@ -486,6 +528,7 @@ impl Game<'_> {
                     }
                     if let Some((next_id, _)) = best {
                         self.pause_focus = Some(next_id);
+                        self.cursor = (-1000.0, -1000.0);
                     }
                 } else {
                     self.pause_focus = Some(active_ids[0]);
@@ -589,7 +632,14 @@ impl Game<'_> {
             } else {
                 oy + 85.0
             };
-            batch.text_styled(atlas, cause, (ox + (w - cw) / 2.0).floor(), cause_y, u32::MAX, true);
+            batch.text_styled(
+                atlas,
+                cause,
+                (ox + (w - cw) / 2.0).floor(),
+                cause_y,
+                u32::MAX,
+                true,
+            );
         }
         if !legacy {
             let score = Text::translate(
@@ -614,9 +664,14 @@ impl Game<'_> {
             .ui
             .died_at
             .is_none_or(|t| t.elapsed().as_millis() >= 1000);
-        for (x, y, key, id) in death_buttons_at(ox, oy, w, h, self.level.hardcore, legacy) {
-            let is_focused = self.death_focus == Some(id);
-            let hover = active && (ui::hovered(self.cursor, x, y, 200.0, 20.0) || is_focused);
+        let death_btns = death_buttons_at(ox, oy, w, h, self.level.hardcore, legacy);
+        let hovered_id = death_btns
+            .iter()
+            .find(|(x, y, _, _)| active && ui::hovered(self.cursor, *x, *y, 200.0, 20.0))
+            .map(|(_, _, _, id)| *id);
+        let highlighted_id = hovered_id.or(self.death_focus);
+        for (x, y, key, id) in death_btns {
+            let hover = active && highlighted_id == Some(id);
             ui::button(
                 batch,
                 atlas,

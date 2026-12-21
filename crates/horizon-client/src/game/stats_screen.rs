@@ -161,6 +161,136 @@ pub(super) struct StatsUi {
     /// The list's scrolling: the wheel and the held scrollbar.
     scroll: horizon_client::ui::Scroll,
     sort: Option<(usize, i32)>,
+    /// Controller-focused sort column on the Items tab.
+    sort_focus: Option<usize>,
+}
+#[derive(Clone, Copy)]
+struct StatsLayout {
+    card_x: f32,
+    card_y: f32,
+    card_w: f32,
+    card_h: f32,
+    tab_x0: f32,
+    tab_y: f32,
+    tab_w: f32,
+    tab_h: f32,
+    recess_x: f32,
+    recess_y: f32,
+    recess_w: f32,
+    recess_h: f32,
+    list_left: f32,
+    list_w: f32,
+    top: f32,
+    bottom: f32,
+    bar_x: f32,
+    done_x: f32,
+    done_y: f32,
+    done_w: f32,
+    done_h: f32,
+    legacy: bool,
+}
+impl StatsLayout {
+    fn for_size(w: f32, h: f32, legacy: bool) -> Self {
+        if !legacy {
+            let (tab_x0, tab_w) = tabs(w);
+            let list_left = ((w - 280.0) / 2.0).floor();
+            return Self {
+                card_x: 0.0,
+                card_y: 0.0,
+                card_w: w,
+                card_h: h,
+                tab_x0,
+                tab_y: 0.0,
+                tab_w,
+                tab_h: TAB_H,
+                recess_x: 0.0,
+                recess_y: TAB_H,
+                recess_w: w,
+                recess_h: h - TAB_H - FOOTER,
+                list_left,
+                list_w: 280.0,
+                top: TAB_H,
+                bottom: h - FOOTER,
+                bar_x: list_left + 280.0 + 6.0,
+                done_x: (w / 2.0 - 100.0).floor(),
+                done_y: h - FOOTER + 6.0,
+                done_w: 200.0,
+                done_h: 20.0,
+                legacy: false,
+            };
+        }
+        let card_w = (w - 28.0).clamp(260.0, 340.0).floor();
+        let card_h = (h - 20.0).clamp(150.0, 244.0).floor();
+        let card_x = ((w - card_w) * 0.5).floor();
+        let card_y = ((h - card_h) * 0.5).floor();
+        let pad = 8.0;
+        let inner_x = card_x + pad;
+        let inner_w = card_w - pad * 2.0;
+        let tab_y = card_y + 20.0;
+        let tab_h = 20.0;
+        let tab_gap = 4.0;
+        let tab_w = ((inner_w - tab_gap * 2.0) / 3.0).floor();
+        let tab_x0 = inner_x + ((inner_w - (tab_w * 3.0 + tab_gap * 2.0)) * 0.5).floor();
+        let recess_x = inner_x;
+        let recess_y = tab_y + tab_h + 4.0;
+        let recess_w = inner_w;
+        let done_w = 200.0f32.min(inner_w).floor();
+        let done_h = 20.0;
+        let done_x = (card_x + (card_w - done_w) * 0.5).floor();
+        let done_y = card_y + card_h - pad - done_h;
+        let recess_h = (done_y - 6.0 - recess_y).max(48.0).floor();
+        let top = recess_y + 5.0;
+        let bottom = recess_y + recess_h - 5.0;
+        let well_x = recess_x + 5.0;
+        let well_w = recess_w - 10.0;
+        let bar_x = well_x + well_w - 8.0;
+        let list_left = well_x + 4.0;
+        let list_w = (bar_x - list_left - 4.0).max(200.0);
+        Self {
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            tab_x0,
+            tab_y,
+            tab_w,
+            tab_h,
+            recess_x,
+            recess_y,
+            recess_w,
+            recess_h,
+            list_left,
+            list_w,
+            top,
+            bottom,
+            bar_x,
+            done_x,
+            done_y,
+            done_w,
+            done_h,
+            legacy: true,
+        }
+    }
+    fn tab_rect(&self, i: usize) -> (f32, f32, f32, f32) {
+        let gap = if self.legacy { 4.0 } else { 0.0 };
+        (
+            self.tab_x0 + (self.tab_w + gap) * i as f32,
+            self.tab_y,
+            self.tab_w,
+            self.tab_h,
+        )
+    }
+    fn item_col_x(&self, c: usize) -> f32 {
+        if !self.legacy {
+            return self.list_left + 75.0 + 40.0 * c as f32;
+        }
+        // Distribute 6 columns cleanly across the themed list well.
+        let right_edge = self.list_left + self.list_w - 4.0;
+        let start = self.list_left + 38.0;
+        let span = (right_edge - start).max(160.0);
+        let step = (span / (COLUMNS.len().saturating_sub(1).max(1) as f32)).floor();
+        (start + step * c as f32).min(right_edge)
+    }
 }
 /// `MenuTabBar` geometry: three tabs over at most 400 pixels.
 fn tabs(w: f32) -> (f32, f32) {
@@ -182,11 +312,6 @@ impl Game<'_> {
         }
         self.stats_ui = StatsUi::default();
         self.screen = Screen::Stats;
-    }
-    /// The list's scrollbar column (right of the 280 pixel list) and the
-    /// pixels it scrolls.
-    fn stats_bar(w: f32) -> f32 {
-        ((w - 280.0) / 2.0).floor() + 280.0 + 6.0
     }
     fn stats_content(&self) -> f32 {
         let (row_h, rows) = self.stats_rows();
@@ -282,12 +407,76 @@ impl Game<'_> {
         });
         let (w, h) = (batch.width, batch.height);
         let atlas = &self.gui.atlas;
-        ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
-        let (top, bottom) = (TAB_H, h - FOOTER);
-        ui::separators(batch, atlas, top, bottom, true);
+        let legacy = self.use_legacy_gui() && atlas.sprites.contains_key("legacy/tiles/panel");
+        let dark = horizon_client::hud::shulkds_dark_mode();
+        let rgba = |r: u8, g: u8, b: u8, a: u8| u32::from_le_bytes([r, g, b, a]);
+        let lay = StatsLayout::for_size(w, h, legacy);
+        let (top, bottom) = (lay.top, lay.bottom);
+        let (left, list_w) = (lay.list_left, lay.list_w);
+        if legacy {
+            batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 128));
+            ui::nine_slice_scaled(
+                batch,
+                atlas,
+                "legacy/tiles/panel",
+                24,
+                24,
+                [8; 4],
+                lay.card_x,
+                lay.card_y,
+                lay.card_w,
+                lay.card_h,
+                u32::MAX,
+            );
+            let title = Text::translate("gui.stats", &[]);
+            let title_str = title.plain();
+            let tw = HudBatch::text_width(atlas, &title_str);
+            let title_col = if dark {
+                rgba(230, 232, 238, 255)
+            } else {
+                rgba(54, 54, 58, 255)
+            };
+            batch.text(
+                atlas,
+                &title_str,
+                (lay.card_x + (lay.card_w - tw) * 0.5).floor(),
+                lay.card_y + 7.0,
+                title_col,
+                false,
+            );
+            if atlas.sprites.contains_key("legacy/tiles/panel_recess") {
+                ui::nine_slice_scaled(
+                    batch,
+                    atlas,
+                    "legacy/tiles/panel_recess",
+                    24,
+                    24,
+                    [8; 4],
+                    lay.recess_x,
+                    lay.recess_y,
+                    lay.recess_w,
+                    lay.recess_h,
+                    u32::MAX,
+                );
+            }
+            let (wx, wy, ww, wh) = (
+                lay.recess_x + 4.0,
+                lay.recess_y + 4.0,
+                lay.recess_w - 8.0,
+                lay.recess_h - 8.0,
+            );
+            let border = rgba(22, 22, 24, 255);
+            batch.fill(atlas, wx, wy, ww, wh, rgba(42, 42, 46, 255));
+            batch.fill(atlas, wx, wy, ww, 1.0, border);
+            batch.fill(atlas, wx, wy + wh - 1.0, ww, 1.0, border);
+            batch.fill(atlas, wx, wy, 1.0, wh, border);
+            batch.fill(atlas, wx + ww - 1.0, wy, 1.0, wh, border);
+        } else {
+            ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
+            ui::separators(batch, atlas, top, bottom, true);
+        }
         // The tab bar.
         let mut tab_tip = false;
-        let (x0, tw) = tabs(w);
         const TABS: [&str; 3] = ["stat.generalButton", "stat.itemsButton", "stat.mobsButton"];
         // Its TabNavigationBar: the hovered tab, else the current one (a
         // GridLayoutTab's extra narration is empty).
@@ -298,8 +487,10 @@ impl Game<'_> {
                 row.hint = Some(String::new());
                 row
             };
-            let hovered = (0..TABS.len())
-                .find(|&i| ui::hovered(self.cursor, x0 + tw * i as f32, 0.0, tw, TAB_H));
+            let hovered = (0..TABS.len()).find(|&i| {
+                let (x, y, tw, th) = lay.tab_rect(i);
+                ui::hovered(self.cursor, x, y, tw, th)
+            });
             Narratable::new(
                 What::List {
                     kind: ListKind::Tabs,
@@ -307,43 +498,64 @@ impl Game<'_> {
                     hovered: hovered.map(row),
                     selected: Some(row(self.stats_ui.tab.min(TABS.len() - 1))),
                 },
-                [x0, 0.0, tw * TABS.len() as f32, TAB_H],
+                [
+                    lay.tab_x0,
+                    lay.tab_y,
+                    lay.tab_w * TABS.len() as f32,
+                    lay.tab_h,
+                ],
             )
             .key(horizon_client::widgets::key_of(&"stats/tabs"))
         });
         for (i, key) in TABS.into_iter().enumerate() {
-            let x = x0 + tw * i as f32;
+            let (x, y, tw, th) = lay.tab_rect(i);
             let selected = self.stats_ui.tab == i;
             let active = self.stats_tab_active(i);
-            let hover = ui::hovered(self.cursor, x, 0.0, tw, TAB_H);
+            let hover = ui::hovered(self.cursor, x, y, tw, th);
             if hover && !active {
                 tab_tip = true;
             }
-            let sprite = match (selected, hover) {
-                (true, true) => "gui/sprites/widget/tab_selected_highlighted",
-                (true, false) => "gui/sprites/widget/tab_selected",
-                (false, true) => "gui/sprites/widget/tab_highlighted",
-                (false, false) => "gui/sprites/widget/tab",
-            };
-            ui::nine_slice(batch, atlas, sprite, x, 0.0, tw, TAB_H, u32::MAX);
-            ui::menu_tab_label(
-                batch,
-                atlas,
-                &Text::translate(key, &[]),
-                (x, 0.0, tw, TAB_H),
-                selected,
-                active,
-                horizon_client::hud_overlays::now_ms(),
-            );
-            if selected {
-                batch.fill(atlas, x + 2.0, TAB_H - 3.0, tw - 4.0, 1.0, u32::MAX);
+            if legacy {
+                ui::button(
+                    batch,
+                    atlas,
+                    x,
+                    y,
+                    tw,
+                    th,
+                    &Text::translate(key, &[]),
+                    active,
+                    selected || (hover && active),
+                );
+                if selected {
+                    batch.fill(atlas, x + 2.0, y + th - 2.0, tw - 4.0, 1.0, rgba(255, 255, 160, 255));
+                }
+            } else {
+                let sprite = match (selected, hover) {
+                    (true, true) => "gui/sprites/widget/tab_selected_highlighted",
+                    (true, false) => "gui/sprites/widget/tab_selected",
+                    (false, true) => "gui/sprites/widget/tab_highlighted",
+                    (false, false) => "gui/sprites/widget/tab",
+                };
+                ui::nine_slice(batch, atlas, sprite, x, y, tw, th, u32::MAX);
+                ui::menu_tab_label(
+                    batch,
+                    atlas,
+                    &Text::translate(key, &[]),
+                    (x, y, tw, th),
+                    selected,
+                    active,
+                    horizon_client::hud_overlays::now_ms(),
+                );
+                if selected {
+                    batch.fill(atlas, x + 2.0, y + th - 3.0, tw - 4.0, 1.0, u32::MAX);
+                }
             }
         }
         // The list.
         let (row_h, rows) = self.stats_rows();
         let content = row_h * rows as f32 + 4.0;
         self.stats_ui.scroll.clamp(top, bottom, content);
-        let left = ((w - 280.0) / 2.0).floor();
         let scroll = self.stats_ui.scroll.amount;
         let row_y = |i: usize| top + 4.0 + i as f32 * row_h - scroll;
         let visible = |y: f32| y >= top && y + row_h <= bottom;
@@ -351,10 +563,10 @@ impl Game<'_> {
         let hovered_row = {
             let (cx, cy) = self.cursor;
             let i = ((cy - (top + 4.0) + scroll) / row_h).floor();
-            let inside = cy >= top && cy < bottom && cx >= left && cx < left + 280.0;
+            let inside = cy >= top && cy < bottom && cx >= left && cx < left + list_w;
             (inside && i >= 0.0 && (i as usize) < rows).then_some(i as usize)
         };
-        let list_rect = [0.0, top, w, bottom - top];
+        let list_rect = [left, top, list_w, bottom - top];
         let list_key = horizon_client::widgets::key_of(&("stats/list", self.stats_ui.tab));
         let tr = super::screen_info::tr;
         // GeneralStatisticsList and MobsStatisticsList: ObjectSelectionLists
@@ -388,6 +600,9 @@ impl Game<'_> {
                     if !visible(y) {
                         continue;
                     }
+                    if legacy && i % 2 == 1 {
+                        batch.fill(atlas, left, y, list_w, row_h, rgba(255, 255, 255, 10));
+                    }
                     let color = if i % 2 == 0 { u32::MAX } else { 0xFFBA_BABA };
                     let ty = y + (row_h - 8.0) / 2.0;
                     batch.text_styled(atlas, label, left + 2.0, ty.floor(), color, true);
@@ -395,7 +610,7 @@ impl Game<'_> {
                     batch.text(
                         atlas,
                         value,
-                        left + 280.0 - vw - 4.0,
+                        left + list_w - vw - 4.0,
                         ty.floor(),
                         color,
                         true,
@@ -405,7 +620,19 @@ impl Game<'_> {
             1 => {
                 let items = self.stat_items();
                 if items.is_empty() {
-                    return self.draw_stats_footer(batch, w, h);
+                    if legacy {
+                        let empty = Text::translate("gui.stats.none_found", &[]);
+                        let ew = atlas.font.width_text(&empty);
+                        batch.text_styled(
+                            atlas,
+                            &empty,
+                            (left + (list_w - ew) * 0.5).floor(),
+                            (top + (bottom - top - 8.0) * 0.5).floor(),
+                            0xFFBA_BABA,
+                            true,
+                        );
+                    }
+                    return self.draw_stats_footer(batch, lay);
                 }
                 // ItemStatisticsList, a ContainerObjectSelectionList: the
                 // header's sort buttons and each row's item.
@@ -421,8 +648,9 @@ impl Game<'_> {
                 let y = row_y(0);
                 if visible(y) {
                     for (c, (ty, sprite)) in COLUMNS.iter().enumerate() {
-                        let x = left + 75.0 + 40.0 * c as f32 - 18.0;
-                        let hover = ui::hovered(self.cursor, x, y + 1.0, 18.0, 18.0);
+                        let x = lay.item_col_x(c) - 18.0;
+                        let hover = ui::hovered(self.cursor, x, y + 1.0, 18.0, 18.0)
+                            || (legacy && self.stats_ui.sort_focus == Some(c));
                         // StatSortButton: an ImageButton named by its stat
                         // type, which is its tooltip too.
                         horizon_client::widgets::narratable(|| {
@@ -460,6 +688,9 @@ impl Game<'_> {
                     if !visible(y) {
                         continue;
                     }
+                    if legacy && (i + 1) % 2 == 1 {
+                        batch.fill(atlas, left, y, list_w, row_h, rgba(255, 255, 255, 10));
+                    }
                     let stack = ItemStack::new(item, 1);
                     // ItemRowWidget, an ItemDisplayWidget: "Item: <name>".
                     horizon_client::widgets::narratable(|| {
@@ -491,7 +722,7 @@ impl Game<'_> {
                         0xFFBA_BABA
                     };
                     for (c, (ty, _)) in COLUMNS.iter().enumerate() {
-                        let x = left + 75.0 + 40.0 * c as f32;
+                        let x = lay.item_col_x(c);
                         let block = c == 0
                             && self
                                 .res
@@ -510,6 +741,18 @@ impl Game<'_> {
             }
             _ => {
                 let mobs = self.stat_mobs();
+                if legacy && mobs.is_empty() {
+                    let empty = Text::translate("gui.stats.none_found", &[]);
+                    let ew = atlas.font.width_text(&empty);
+                    batch.text_styled(
+                        atlas,
+                        &empty,
+                        (left + (list_w - ew) * 0.5).floor(),
+                        (top + (bottom - top - 8.0) * 0.5).floor(),
+                        0xFFBA_BABA,
+                        true,
+                    );
+                }
                 object_list(&|i| {
                     let (_, kills, killed_by, _) = self.mob_row(&mobs[i]);
                     let both = horizon_client::widgets::join_for_narration(&[
@@ -523,6 +766,9 @@ impl Game<'_> {
                     if !visible(y) {
                         continue;
                     }
+                    if legacy && i % 2 == 1 {
+                        batch.fill(atlas, left, y, list_w, row_h, rgba(255, 255, 255, 10));
+                    }
                     let (name, k, b, (ck, cb)) = self.mob_row(mob);
                     batch.text_styled(atlas, &name, left + 2.0, y + 1.0, u32::MAX, true);
                     batch.text_styled(atlas, &k, left + 12.0, y + 10.0, ck, true);
@@ -534,13 +780,13 @@ impl Game<'_> {
         ui::scrollbar(
             batch,
             atlas,
-            Self::stats_bar(w),
+            lay.bar_x,
             top,
             bottom,
             content,
             self.stats_ui.scroll.amount,
         );
-        self.draw_stats_footer(batch, w, h);
+        self.draw_stats_footer(batch, lay);
         if let Some((stack, x, y)) = tip {
             self.draw_stack_tooltip(batch, &stack, x, y);
         }
@@ -552,21 +798,95 @@ impl Game<'_> {
             ui::tooltip(batch, atlas, &atlas.font.split(&tip, 170.0), self.cursor);
         }
     }
-    fn draw_stats_footer(&self, batch: &mut HudBatch, w: f32, h: f32) {
+    fn draw_stats_footer(&self, batch: &mut HudBatch, lay: StatsLayout) {
         let atlas = &self.gui.atlas;
-        let (bx, by) = ((w / 2.0 - 100.0).floor(), h - FOOTER + 6.0);
-        let hover = ui::hovered(self.cursor, bx, by, 200.0, 20.0);
+        let hover = ui::hovered(self.cursor, lay.done_x, lay.done_y, lay.done_w, lay.done_h);
         ui::button(
             batch,
             atlas,
-            bx,
-            by,
-            200.0,
-            20.0,
+            lay.done_x,
+            lay.done_y,
+            lay.done_w,
+            lay.done_h,
             &Text::translate("gui.done", &[]),
             true,
             hover,
         );
+    }
+    fn stats_layout(&self, w: f32, h: f32) -> StatsLayout {
+        let legacy = self.use_legacy_gui() && self.gui.atlas.sprites.contains_key("legacy/tiles/panel");
+        StatsLayout::for_size(w, h, legacy)
+    }
+    fn stats_cycle_tab(&mut self, dir: i32) {
+        for step in 1..=3 {
+            let next = ((self.stats_ui.tab as i32 + dir * step).rem_euclid(3)) as usize;
+            if self.stats_tab_active(next) {
+                if next != self.stats_ui.tab {
+                    self.stats_ui.tab = next;
+                    self.stats_ui.scroll.amount = 0.0;
+                    self.stats_ui.sort_focus = None;
+                    self.audio.play_button_click();
+                }
+                break;
+            }
+        }
+    }
+    pub(super) fn pad_stats_button(&mut self, button: horizon_client::gamepad::Button) -> bool {
+        use horizon_client::gamepad::Button;
+        if self.screen != Screen::Stats || self.title.is_some() {
+            return false;
+        }
+        match button {
+            Button::LeftBumper => {
+                self.stats_cycle_tab(-1);
+                true
+            }
+            Button::RightBumper => {
+                self.stats_cycle_tab(1);
+                true
+            }
+            Button::DPadUp => {
+                self.stats_scroll(1.0);
+                true
+            }
+            Button::DPadDown => {
+                self.stats_scroll(-1.0);
+                true
+            }
+            Button::DPadLeft if self.stats_ui.tab == 1 => {
+                let c = self.stats_ui.sort_focus.unwrap_or(0);
+                self.stats_ui.sort_focus =
+                    Some(((c as i32 - 1).rem_euclid(COLUMNS.len() as i32)) as usize);
+                self.audio.play_ui_focus();
+                true
+            }
+            Button::DPadRight if self.stats_ui.tab == 1 => {
+                let c = self.stats_ui.sort_focus.unwrap_or(COLUMNS.len() - 1);
+                self.stats_ui.sort_focus = Some((c + 1) % COLUMNS.len());
+                self.audio.play_ui_focus();
+                true
+            }
+            Button::DPadLeft => {
+                self.stats_cycle_tab(-1);
+                true
+            }
+            Button::DPadRight => {
+                self.stats_cycle_tab(1);
+                true
+            }
+            Button::South if self.stats_ui.tab == 1 => {
+                if let Some(c) = self.stats_ui.sort_focus {
+                    self.stats_ui.sort = match self.stats_ui.sort {
+                        Some((sc, -1)) if sc == c => Some((c, 1)),
+                        Some((sc, _)) if sc == c => None,
+                        _ => Some((c, -1)),
+                    };
+                    self.audio.play_button_click();
+                }
+                true
+            }
+            _ => false,
+        }
     }
     pub(super) fn stats_click(&mut self, size: [u32; 2]) {
         // A press on the scrollbar holds it and clicks nothing else.
@@ -574,36 +894,31 @@ impl Game<'_> {
             return;
         }
         let (w, h) = self.gui_size();
-        let (x0, tw) = tabs(w);
+        let lay = self.stats_layout(w, h);
         for i in 0..3 {
-            if ui::hovered(self.cursor, x0 + tw * i as f32, 0.0, tw, TAB_H)
+            let (x, y, tw, th) = lay.tab_rect(i);
+            if ui::hovered(self.cursor, x, y, tw, th)
                 && self.stats_ui.tab != i
                 && self.stats_tab_active(i)
             {
                 self.stats_ui.tab = i;
                 self.stats_ui.scroll.amount = 0.0;
+                self.stats_ui.sort_focus = None;
                 self.audio
                     .play("minecraft:ui.button.click", None, 0.25, 1.0);
                 return;
             }
         }
-        if ui::hovered(
-            self.cursor,
-            (w / 2.0 - 100.0).floor(),
-            h - FOOTER + 6.0,
-            200.0,
-            20.0,
-        ) {
+        if ui::hovered(self.cursor, lay.done_x, lay.done_y, lay.done_w, lay.done_h) {
             self.audio
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
             self.screen = Screen::Paused;
             return;
         }
         if self.stats_ui.tab == 1 {
-            let left = ((w - 280.0) / 2.0).floor();
-            let y = TAB_H + 4.0 - self.stats_ui.scroll.amount;
+            let y = lay.top + 4.0 - self.stats_ui.scroll.amount;
             for c in 0..COLUMNS.len() {
-                let x = left + 75.0 + 40.0 * c as f32 - 18.0;
+                let x = lay.item_col_x(c) - 18.0;
                 if ui::hovered(self.cursor, x, y + 1.0, 18.0, 18.0) {
                     // sortByColumn: descending, ascending, off.
                     self.stats_ui.sort = match self.stats_ui.sort {
@@ -611,6 +926,7 @@ impl Game<'_> {
                         Some((sc, _)) if sc == c => None,
                         _ => Some((c, -1)),
                     };
+                    self.stats_ui.sort_focus = Some(c);
                     self.audio
                         .play("minecraft:ui.button.click", None, 0.25, 1.0);
                 }
@@ -619,31 +935,34 @@ impl Game<'_> {
     }
     pub(super) fn stats_scroll(&mut self, amount: f32) {
         let (row_h, _) = self.stats_rows();
-        let h = self.gui_size().1;
+        let (w, h) = self.gui_size();
+        let lay = self.stats_layout(w, h);
         let content = self.stats_content();
         self.stats_ui
             .scroll
-            .wheel(amount, row_h / 2.0, TAB_H, h - FOOTER, content);
+            .wheel(amount, row_h, lay.top, lay.bottom, content);
     }
     /// A press on the statistics list's scrollbar holds it
     /// (`AbstractSelectionList.updateScrolling`).
     pub(super) fn stats_press_scrollbar(&mut self, _size: [u32; 2]) -> bool {
         let (w, h) = self.gui_size();
+        let lay = self.stats_layout(w, h);
         let content = self.stats_content();
         self.stats_ui
             .scroll
-            .press(self.cursor, Self::stats_bar(w), TAB_H, h - FOOTER, content)
+            .press(self.cursor, lay.bar_x, lay.top, lay.bottom, content)
     }
     /// The pointer moved while the scrollbar is held.
     pub(super) fn stats_drag(&mut self) {
         if !self.stats_ui.scroll.held() {
             return;
         }
-        let h = self.gui_size().1;
+        let (w, h) = self.gui_size();
+        let lay = self.stats_layout(w, h);
         let content = self.stats_content();
         self.stats_ui
             .scroll
-            .drag(self.cursor.1, TAB_H, h - FOOTER, content);
+            .drag(self.cursor.1, lay.top, lay.bottom, content);
     }
     /// The button came up: the scrollbar lets go.
     pub(super) fn stats_release(&mut self) {

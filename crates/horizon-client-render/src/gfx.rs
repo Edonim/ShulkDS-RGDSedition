@@ -4678,6 +4678,11 @@ impl Renderer {
     }
     /// Follows the window to `width` x `height`. A size the swapchain can't take
     /// ([`drawable_size`]) keeps the last one and draws nothing until the next.
+    /// Replaces the title-screen panorama cubemap faces immediately.
+    pub fn set_panorama(&mut self, faces: Arc<panorama::Faces>) {
+        self.panorama.set_faces(faces);
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         let max = self.device.limits().max_texture_dimension_2d;
         self.suspended = !drawable_size(width, height, max);
@@ -10279,13 +10284,18 @@ impl Renderer {
             let (r, b) = if bgra { (px[2], px[0]) } else { (px[0], px[2]) };
             pixels.extend_from_slice(&[r, px[1], b, 255]);
         }
-        // NativeImage.resizeSubRectTo on takeAutoScreenshot's grab: the icon
-        // is the frame's centre square averaged down to its size.
+        // NativeImage.resizeSubRectTo on takeAutoScreenshot's grab: square requests
+        // centre-crop to a square; rectangular requests centre-crop to the target aspect.
         let (width, height, pixels) = match request.size {
-            Some(size) => (
+            Some(size) if size[0] == size[1] => (
                 size[0],
                 size[1],
                 square_downscale(&pixels, self.config.width, self.config.height, size),
+            ),
+            Some(size) => (
+                size[0],
+                size[1],
+                cover_downscale(&pixels, self.config.width, self.config.height, size),
             ),
             None => (self.config.width, self.config.height, pixels),
         };
@@ -10359,6 +10369,56 @@ pub(crate) fn square_downscale(pixels: &[u8], width: u32, height: u32, size: [u3
         for tx in 0..tw {
             let x0 = cx + tx * side / tw;
             let x1 = cx + (tx + 1) * side / tw;
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = ((y * width + x) * 4) as usize;
+                    r += u32::from(pixels[p]);
+                    g += u32::from(pixels[p + 1]);
+                    b += u32::from(pixels[p + 2]);
+                }
+            }
+            let count = (x1 - x0) * (y1 - y0);
+            let o = ((ty * tw + tx) * 4) as usize;
+            out[o..o + 4].copy_from_slice(&[
+                (r / count) as u8,
+                (g / count) as u8,
+                (b / count) as u8,
+                255,
+            ]);
+        }
+    }
+    out
+}
+
+/// Centre-crop the frame to match `size`'s aspect ratio and box-average it down to `size`.
+pub(crate) fn cover_downscale(pixels: &[u8], width: u32, height: u32, size: [u32; 2]) -> Vec<u8> {
+    let [tw, th] = size;
+    if tw == 0 || th == 0 || width == 0 || height == 0 {
+        return vec![0u8; (tw * th * 4) as usize];
+    }
+    let (cw, ch) = if u64::from(width) * u64::from(th) > u64::from(height) * u64::from(tw) {
+        let crop_w =
+            ((u64::from(height) * u64::from(tw)) / u64::from(th)).clamp(1, u64::from(width)) as u32;
+        (crop_w, height)
+    } else {
+        let crop_h =
+            ((u64::from(width) * u64::from(th)) / u64::from(tw)).clamp(1, u64::from(height)) as u32;
+        (width, crop_h)
+    };
+    let cx = (width - cw) / 2;
+    let cy = (height - ch) / 2;
+    let mut out = vec![0u8; (tw * th * 4) as usize];
+    for ty in 0..th {
+        let y0 = cy + (u64::from(ty) * u64::from(ch) / u64::from(th)) as u32;
+        let y1 = (cy + (u64::from(ty + 1) * u64::from(ch) / u64::from(th)) as u32)
+            .max(y0 + 1)
+            .min(height);
+        for tx in 0..tw {
+            let x0 = cx + (u64::from(tx) * u64::from(cw) / u64::from(tw)) as u32;
+            let x1 = (cx + (u64::from(tx + 1) * u64::from(cw) / u64::from(tw)) as u32)
+                .max(x0 + 1)
+                .min(width);
             let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
             for y in y0..y1 {
                 for x in x0..x1 {

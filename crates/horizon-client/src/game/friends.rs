@@ -16,6 +16,7 @@ use horizon_client::{
 };
 use horizon_friends::{Host, HostConfig, HostEvent, PathMode, host::DEFAULT_PORT, reach, stun};
 use horizon_protocol::{GAME_VERSION, PROTOCOL_VERSION};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 pub(super) struct Sharing {
@@ -23,10 +24,16 @@ pub(super) struct Sharing {
     /// Sharing opened the world to LAN, so stopping closes it again.
     opened_lan: bool,
     code: Option<String>,
+    short_code: Option<String>,
+    short_delete_token: Option<String>,
+    short_error: Option<String>,
+    short_rx:
+        Option<Receiver<std::result::Result<horizon_client::short_codes::RegisteredCode, String>>>,
     /// Wrong codes tried so far.
     wrong: u32,
     notice: Option<String>,
     copied: Option<Instant>,
+    copied_classic: Option<Instant>,
     /// Sessions carried directly and through the relay so far.
     paths: (u32, u32),
 }
@@ -67,7 +74,7 @@ impl Game<'_> {
         let opened_lan = self.lan_port().is_none();
         if opened_lan {
             // ShareToLanScreen's defaults, as the world options screen offers them.
-            self.lan_open(LanSettings {
+            self.lan_open_silent(LanSettings {
                 port: horizon_client::lan::available_port(),
                 guest_commands: false,
                 force_game_mode: true,
@@ -104,9 +111,14 @@ impl Game<'_> {
             host,
             opened_lan,
             code: None,
+            short_code: None,
+            short_delete_token: None,
+            short_error: None,
+            short_rx: None,
             wrong: 0,
             notice: None,
             copied: None,
+            copied_classic: None,
             paths: (0, 0),
         });
         Ok(())
@@ -118,6 +130,15 @@ impl Game<'_> {
         let Some(mut sharing) = self.friends.take() else {
             return;
         };
+        if let (Some(short), Some(token), Some(url)) = (
+            sharing.short_code.take(),
+            sharing.short_delete_token.take(),
+            horizon_client::short_codes::service_url(),
+        ) {
+            std::thread::spawn(move || {
+                horizon_client::short_codes::release(&url, &short, &token);
+            });
+        }
         sharing.host.stop();
         if sharing.opened_lan {
             self.lan_close(true);
@@ -132,6 +153,15 @@ impl Game<'_> {
     /// The LAN server is closing: the code goes with it.
     pub(super) fn friends_lan_closed(&mut self) {
         if let Some(mut sharing) = self.friends.take() {
+            if let (Some(short), Some(token), Some(url)) = (
+                sharing.short_code.take(),
+                sharing.short_delete_token.take(),
+                horizon_client::short_codes::service_url(),
+            ) {
+                std::thread::spawn(move || {
+                    horizon_client::short_codes::release(&url, &short, &token);
+                });
+            }
             sharing.host.stop();
         }
     }
@@ -141,6 +171,21 @@ impl Game<'_> {
         let Some(sharing) = self.friends.as_mut() else {
             return;
         };
+        if let Some(rx) = sharing.short_rx.as_ref()
+            && let Ok(result) = rx.try_recv()
+        {
+            sharing.short_rx = None;
+            match result {
+                Ok(reg) => {
+                    sharing.short_code = Some(reg.code);
+                    sharing.short_delete_token = Some(reg.delete_token);
+                    sharing.short_error = None;
+                }
+                Err(err) => {
+                    sharing.short_error = Some(err);
+                }
+            }
+        }
         let mut announce = false;
         for event in sharing.host.poll() {
             match event {
@@ -153,6 +198,18 @@ impl Game<'_> {
                         sharing.wrong = 0;
                     }
                     announce = sharing.code.is_none();
+                    if sharing.code.as_deref() != Some(code.as_str())
+                        && let Some(url) = horizon_client::short_codes::service_url()
+                    {
+                        let invite = code.clone();
+                        let (tx, rx) = channel();
+                        sharing.short_rx = Some(rx);
+                        std::thread::spawn(move || {
+                            let res =
+                                horizon_client::short_codes::register(&url, &invite, None, false);
+                            let _ = tx.send(res);
+                        });
+                    }
                     sharing.code = Some(code);
                 }
                 HostEvent::WrongCode { count } => {
@@ -167,22 +224,34 @@ impl Game<'_> {
                 HostEvent::Disconnected { .. } => {}
             }
         }
-        if announce {
-            self.system_message(Text::literal(lang::get_or(
-                "horizon.friends.code_ready",
-                "Your invite code is ready: Game Menu, Play with Friends. Copy it and send it to your friends.",
-            )));
-        }
+        let _ = announce;
     }
 
     pub(super) fn friends_copy(&mut self) {
-        let Some(code) = self.friends.as_ref().and_then(|s| s.code.clone()) else {
+        let Some(code) = self
+            .friends
+            .as_ref()
+            .and_then(|s| s.short_code.clone().or_else(|| s.code.clone()))
+        else {
             return;
         };
         use horizon_client::clipboard::Clipboard;
         self.clipboard.set(&code);
         if let Some(s) = self.friends.as_mut() {
             s.copied = Some(Instant::now());
+            s.copied_classic = None;
+        }
+    }
+
+    pub(super) fn friends_copy_classic(&mut self) {
+        let Some(code) = self.friends.as_ref().and_then(|s| s.code.clone()) else {
+            return;
+        };
+        use horizon_client::clipboard::Clipboard;
+        self.clipboard.set(&code);
+        if let Some(s) = self.friends.as_mut() {
+            s.copied_classic = Some(Instant::now());
+            s.copied = None;
         }
     }
 
@@ -217,6 +286,7 @@ impl Game<'_> {
                 }
             }
             Action::Copy => self.friends_copy(),
+            Action::CopyClassic => self.friends_copy_classic(),
             Action::Stop => self.friends_stop(),
             // The system browser, as the folder buttons open their folders.
             Action::Help => {
@@ -279,6 +349,11 @@ impl Game<'_> {
             copied: s
                 .copied
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+            copied_classic: s
+                .copied_classic
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+            short_code: s.short_code.clone(),
+            short_error: s.short_error.clone(),
         }
     }
 

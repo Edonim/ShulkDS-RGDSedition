@@ -912,6 +912,16 @@ impl PackScreen {
     pub fn commit(&self) -> Vec<String> {
         self.model.commit()
     }
+    /// Returns the decoded `PACK_ICON_SIZE` RGBA icon for a selected or available pack.
+    pub fn icon_for(&self, selected: bool, index: usize) -> Option<Arc<[u8]>> {
+        let list = if selected {
+            &self.model.selected
+        } else {
+            &self.model.unselected
+        };
+        let pack = list.get(index)?;
+        self.icons.get(&pack.id).cloned()
+    }
     /// Points the icon blits of `draws` at the atlas's pack icon slots and
     /// writes the icons into them, one slot per icon drawn (vanilla registers a
     /// texture per pack). Icons past the last slot keep `unknown_pack`.

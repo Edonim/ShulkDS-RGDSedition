@@ -375,16 +375,26 @@ impl DualScreenLayout {
                 let hinge_h = (config.hinge_height as f32).min(h * 0.15).max(12.0);
                 let usable_h = (h - hinge_h).max(2.0);
 
-                // Both displays share the exact same physical display height (e.g. ~2.70" on RP Duo).
-                // Clamshell fits uniformly inside the window preserving strict 16:9 top and 4:3 bottom ratios.
-                let max_h_by_width = w / top_aspect;
-                let max_h_by_height = usable_h / 2.0;
-                let screen_h = max_h_by_width.min(max_h_by_height).floor().max(1.0);
-
-                let top_w = (screen_h * top_aspect).round();
-                let top_h = screen_h;
-                let bottom_w = (screen_h * bottom_aspect).round();
-                let bottom_h = screen_h;
+                let (top_w, top_h, bottom_w, bottom_h) = {
+                    let ([nat_tw, nat_th], [nat_bw, nat_bh]) = config.preset.native_panel_sizes();
+                    if width == nat_tw && height >= nat_th + hinge_h.round() as u32 + nat_bh {
+                        // Desktop simulator 1:1 native panel sizing (SDS-030): e.g. RP Duo
+                        // 1920x1080 + 1280x960 at 1920x2192 without scaling bottom up to 1440x1080.
+                        (nat_tw as f32, nat_th as f32, nat_bw as f32, nat_bh as f32)
+                    } else {
+                        // Both displays share the exact same physical display height (e.g. ~2.70" on RP Duo).
+                        // Clamshell fits uniformly inside the window preserving strict 16:9 top and 4:3 bottom ratios.
+                        let max_h_by_width = w / top_aspect;
+                        let max_h_by_height = usable_h / 2.0;
+                        let screen_h = max_h_by_width.min(max_h_by_height).floor().max(1.0);
+                        (
+                            (screen_h * top_aspect).round(),
+                            screen_h,
+                            (screen_h * bottom_aspect).round(),
+                            screen_h,
+                        )
+                    }
+                };
 
                 let clamshell_h = top_h + hinge_h + bottom_h;
                 let start_y = ((h - clamshell_h) / 2.0).max(0.0).floor();
@@ -574,6 +584,12 @@ pub struct BottomDashboardState {
     pub pointer_down: bool,
     /// Currently dragged item slot index (if any).
     pub drag_slot: Option<usize>,
+    /// Bottom-viewport pixel coordinates where the current slot press began.
+    pub drag_origin: Option<(f32, f32)>,
+    /// Whether the current slot press has moved past the drag threshold.
+    pub drag_active: bool,
+    /// Whether the current slot press used the secondary button.
+    pub drag_right_click: bool,
     /// Active slider identifier being adjusted in Quick Settings.
     pub active_slider: Option<String>,
     /// Ephemeral notification or status message displayed on the bottom screen.
@@ -629,6 +645,9 @@ impl Default for BottomDashboardState {
             pointer_y: 0.0,
             pointer_down: false,
             drag_slot: None,
+            drag_origin: None,
+            drag_active: false,
+            drag_right_click: false,
             active_slider: None,
             status_message: None,
             bottom_focus: false,
@@ -1069,6 +1088,27 @@ mod tests {
             HotbarPosition::BottomScreenBottom.cycle(true),
             HotbarPosition::TopScreenClassic
         );
+    }
+
+    #[test]
+    fn test_rp_duo_emulated_uses_exact_native_panel_sizes() {
+        let config = DualScreenConfig {
+            mode: DualScreenMode::Emulated,
+            preset: DevicePreset::RpDuo,
+            hinge_height: 32,
+            ..Default::default()
+        };
+        let layout = DualScreenLayout::compute(1920, 2192, &config);
+        assert_eq!(layout.top_viewport.width, 1920.0);
+        assert_eq!(layout.top_viewport.height, 1080.0);
+        assert_eq!(layout.bottom_viewport.width, 1280.0);
+        assert_eq!(layout.bottom_viewport.height, 960.0);
+        assert_eq!(layout.bottom_viewport.x, 320.0);
+        let gui = layout.to_gui(4.0);
+        assert_eq!(gui.top_viewport.width, 480.0);
+        assert_eq!(gui.top_viewport.height, 270.0);
+        assert_eq!(gui.bottom_viewport.width, 320.0);
+        assert_eq!(gui.bottom_viewport.height, 240.0);
     }
 
     #[test]

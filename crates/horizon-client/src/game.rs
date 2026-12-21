@@ -331,6 +331,7 @@ mod shelf;
 mod shield;
 mod shoulders;
 mod shulkds_dashboard;
+mod shulkds_options;
 mod shulkds_title;
 mod sign_edit;
 mod sniffers;
@@ -2364,6 +2365,12 @@ fn select_creative_tab(
 /// The icon the Select World list shows for the world in play
 /// (`GameRenderer.tryTakeScreenshotIfNeeded`): its path in the save, and when
 /// the last frame grab was asked for.
+#[derive(Clone, Copy)]
+enum ShulkdsLoadingFade {
+    WaitingForBottom { since: Instant },
+    Fading { started: Instant },
+}
+
 struct WorldIcon {
     path: PathBuf,
     last_attempt: Option<Instant>,
@@ -2981,6 +2988,7 @@ struct Game<'a> {
     creative_screen: Creative,
     legacy_creative: legacy_creative::LegacyCreativeState,
     legacy_crafting: legacy_crafting::LegacyCraftingState,
+    shulkds_options: shulkds_options::ShulkdsOptionsState,
     shulkds_title: shulkds_title::ShulkdsTitleState,
     control: Option<horizon_client::control::Server>,
     /// The Agent Control setting the socket was last opened or closed for (`agent_settings`).
@@ -3143,8 +3151,14 @@ struct Game<'a> {
     /// stops showing gets no frames, and the event loop must not spin on it.
     frame_drawn: bool,
     /// The world list's icon in progress (`GameRenderer.tryTakeScreenshotIfNeeded`):
+    /// Currently loaded ShulkDS title-screen panorama choice (for instant hot-swapping).
+    active_shulkds_panorama: horizon_client::extras::ShulkdsPanorama,
+    /// Smooth loading-screen hold until the bottom screen finishes its first frame, then fade out.
+    shulkds_loading_fade: Option<ShulkdsLoadingFade>,
     /// `None` without a local world, or once the save has its icon.png.
     world_icon: Option<WorldIcon>,
+    /// Path to `shulkds_preview.png` inside the active local save folder.
+    world_preview_path: Option<PathBuf>,
     /// The block a guest is acting on (game/lan_actions.rs).
     forced_hit: Option<Hit>,
     /// `Minecraft.hitResult` while the clicks of a tick act (game/remote.rs
@@ -8564,7 +8578,11 @@ impl Game<'_> {
                 self.update_remote_skins();
             }
             let state = self.begin_shulkds_top_menu_batch(&mut batch);
-            self.draw_options(&mut batch);
+            if self.shulkds_options_split_active() {
+                self.draw_shulkds_options_top(&mut batch);
+            } else {
+                self.draw_options(&mut batch);
+            }
             self.fire_screen_render_post(&mut batch);
             self.end_shulkds_top_menu_batch(&mut batch, state);
             self.draw_split_hud(&mut batch, true);
@@ -8598,15 +8616,33 @@ impl Game<'_> {
             if self.shulkds_title_split_mode() {
                 self.draw_shulkds_title_top(&mut batch);
             } else {
+                // Suppress top-screen button focus highlight while the bottom OSK owns input focus (SDS-010).
+                let osk_owns_focus = self.shulkds_osk_open();
+                let saved_btn_focus = if osk_owns_focus {
+                    self.title
+                        .as_mut()
+                        .and_then(|t| t.focused_button.take())
+                } else {
+                    None
+                };
                 if let Some(title) = &self.title {
                     title.draw_with_items(
                         &self.gui.atlas,
                         Some(&self.pack.item_renderer),
                         &mut batch,
-                        self.cursor,
+                        if osk_owns_focus {
+                            (-1.0, -1.0)
+                        } else {
+                            self.cursor
+                        },
                         self.settings.file.bool("hideSplashTexts"),
                         self.settings.file.bool("hideServerAddress"),
                     );
+                }
+                if let Some(f) = saved_btn_focus
+                    && let Some(title) = &mut self.title
+                {
+                    title.focused_button = Some(f);
                 }
                 self.draw_title_player(&mut batch);
             }
@@ -8780,43 +8816,56 @@ impl Game<'_> {
             // The one bar above the hotbar: the mount's jump bar, the locator
             // bar (with its background) or the experience bar, with the level
             // number that a survival player always has.
-            self.gui_layer("minecraft:contextual_info_bar", &mut batch, |g, batch| {
-                if contextual == ContextualBar::JumpableVehicle {
-                    g.draw_jump_bar(batch, wi, bar_hi);
-                }
-                if contextual == ContextualBar::Locator {
-                    let (sprite, [x, y, w, h]) =
-                        horizon_client::locator_bar::background(wi, bar_hi);
-                    horizon_client::ui::nine_slice(
-                        batch,
-                        &g.gui.atlas,
-                        sprite,
-                        x as f32,
-                        y as f32,
-                        w as f32,
-                        h as f32,
-                        u32::MAX,
-                    );
-                }
-                if has_experience && g.player.is_some() {
-                    let atlas = &g.gui.atlas;
-                    let width = |s: &str| HudBatch::text_width(atlas, s) as i32;
-                    let draws = hud_layout::experience(
-                        wi,
-                        bar_hi,
-                        g.experience.progress,
-                        g.experience.level,
-                        contextual == ContextualBar::Experience,
-                        &width,
-                    );
-                    hud_layout::paint(batch, atlas, &draws);
-                }
-                if contextual == ContextualBar::Locator {
-                    let draws = g.locator_bar_draws(wi, bar_hi);
-                    hud_layout::paint(batch, &g.gui.atlas, &draws);
-                }
-            });
-            if !self.creative
+            let paused_hide_bars = self.shulkds.config.enabled
+                && matches!(
+                    self.screen,
+                    Screen::Paused
+                        | Screen::Options
+                        | Screen::Stats
+                        | Screen::Advancements
+                        | Screen::WorldOptions
+                        | Screen::Friends
+                );
+            if !paused_hide_bars {
+                self.gui_layer("minecraft:contextual_info_bar", &mut batch, |g, batch| {
+                    if contextual == ContextualBar::JumpableVehicle {
+                        g.draw_jump_bar(batch, wi, bar_hi);
+                    }
+                    if contextual == ContextualBar::Locator {
+                        let (sprite, [x, y, w, h]) =
+                            horizon_client::locator_bar::background(wi, bar_hi);
+                        horizon_client::ui::nine_slice(
+                            batch,
+                            &g.gui.atlas,
+                            sprite,
+                            x as f32,
+                            y as f32,
+                            w as f32,
+                            h as f32,
+                            u32::MAX,
+                        );
+                    }
+                    if has_experience && g.player.is_some() {
+                        let atlas = &g.gui.atlas;
+                        let width = |s: &str| HudBatch::text_width(atlas, s) as i32;
+                        let draws = hud_layout::experience(
+                            wi,
+                            bar_hi,
+                            g.experience.progress,
+                            g.experience.level,
+                            contextual == ContextualBar::Experience,
+                            &width,
+                        );
+                        hud_layout::paint(batch, atlas, &draws);
+                    }
+                    if contextual == ContextualBar::Locator {
+                        let draws = g.locator_bar_draws(wi, bar_hi);
+                        hud_layout::paint(batch, &g.gui.atlas, &draws);
+                    }
+                });
+            }
+            if !paused_hide_bars
+                && !self.creative
                 && !spectator
                 && let Some(p) = &mut self.player
             {
@@ -12801,6 +12850,8 @@ impl Game<'_> {
             path: save_root.join("icon.png"),
             last_attempt: None,
         });
+        self.world_preview_path =
+            Some(save_root.join(horizon_client::hud::SHULKDS_WORLD_PREVIEW_FILE));
         self.world_flat = horizon_client::save::WorldGen::read(&save_root)
             .is_some_and(|w| w.preset == horizon_client::save::WorldPreset::Flat);
         self.world_debug = horizon_client::save::WorldGen::read(&save_root)
@@ -13052,11 +13103,13 @@ impl Game<'_> {
         self.audio.stop_all();
         if self.remote.is_some() {
             self.world_icon = None;
+            self.world_preview_path = None;
             return self.leave_server(None);
         }
         // The save screen has finished every write before releasing storage.
         self.session_lock = None;
         self.world_icon = None;
+        self.world_preview_path = None;
         horizon_client::crash::clear_detail("World");
         self.debug_charts.reset();
         self.boss_overlay.reset();
@@ -14415,7 +14468,7 @@ impl Game<'_> {
         let mut out = Vec::new();
         // GameRenderer.renderItemInHand: F1 hides the hand with the HUD.
         if self.spectator()
-            || self.ui.hide_gui
+            || (self.ui.hide_gui && !Game::preview_capture_active())
             || self.sleeping.is_some()
             || !self.camera_type.first_person()
             || self
@@ -14780,9 +14833,29 @@ impl Game<'_> {
             self.settings.gui_scale,
             std::sync::atomic::Ordering::Relaxed,
         );
+        horizon_client::hud::set_shulkds_dark_mode(self.settings.extras.shulkds_dark_mode);
+        horizon_client::hud::set_shulkds_ui_active(self.shulkds.config.enabled);
+        self.sync_shulkds_panorama();
         self.apply_ui_settings();
         self.sync_platform_lid_sleep_pref();
     }
+    fn sync_shulkds_panorama(&mut self) {
+        let desired_pano = self.settings.extras.shulkds_panorama;
+        if desired_pano == self.active_shulkds_panorama {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        self.active_shulkds_panorama = desired_pano;
+        let faces = Arc::new(horizon_client::gfx::panorama::Faces::load_shulkds_choice(
+            desired_pano,
+            &self.options.resources,
+            &self.options.resources,
+        ));
+        renderer.set_panorama(faces);
+    }
+
     /// The sprite layers a shader pack draws in the translucent pass: every section is meshed
     /// again when they change.
     pub(super) fn set_translucent_layers(&mut self, layers: Vec<bool>) {
@@ -16454,7 +16527,80 @@ impl Game<'_> {
             }
         }
         self.flush_ime(&mut hud);
+        let shulkds_fade_alpha: Option<f32> = if let Some(fade_state) = self.shulkds_loading_fade {
+            let alpha = match fade_state {
+                ShulkdsLoadingFade::WaitingForBottom { since } => {
+                    let dual = self.shulkds.config.mode
+                        == horizon_client::dual_screen::DualScreenMode::DualWindow;
+                    let bottom_ready = !dual
+                        || (self.secondary_compositor.is_some()
+                            && self.shulkds.dashboard.last_bottom_present.is_some())
+                        || since.elapsed() >= Duration::from_secs(3);
+                    if bottom_ready {
+                        self.shulkds_loading_fade = Some(ShulkdsLoadingFade::Fading {
+                            started: Instant::now(),
+                        });
+                    }
+                    1.0
+                }
+                ShulkdsLoadingFade::Fading { started } => {
+                    let t = (started.elapsed().as_secs_f32() / 0.45).clamp(0.0, 1.0);
+                    if t >= 1.0 {
+                        self.shulkds_loading_fade = None;
+                        0.0
+                    } else {
+                        // Ease-out fade so the reveal feels smooth.
+                        let eased = 1.0 - (1.0 - t) * (1.0 - t);
+                        1.0 - eased
+                    }
+                }
+            };
+            if alpha > 0.004 {
+                if self.shulkds.config.enabled
+                    && self.shulkds.config.mode
+                        == horizon_client::dual_screen::DualScreenMode::Emulated
+                {
+                    let gui_layout = self.shulkds.layout.to_gui(hud.scale);
+                    let top = &gui_layout.top_viewport;
+                    let bot = &gui_layout.bottom_viewport;
+                    let clip_start = hud.vertices.len();
+                    horizon_client::level_loading::draw_shulkds_loading_overlay_alpha(
+                        &mut hud,
+                        &self.gui.atlas,
+                        "Ready",
+                        1.0,
+                        alpha,
+                    );
+                    hud.clip_since(
+                        clip_start,
+                        top.x,
+                        top.y,
+                        top.x + top.width,
+                        top.y + top.height,
+                    );
+                    let alpha_u8 = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let black = u32::from(alpha_u8) << 24;
+                    hud.fill(&self.gui.atlas, bot.x, bot.y, bot.width, bot.height, black);
+                } else {
+                    horizon_client::level_loading::draw_shulkds_loading_overlay_alpha(
+                        &mut hud,
+                        &self.gui.atlas,
+                        "Ready",
+                        1.0,
+                        alpha,
+                    );
+                }
+                Some(alpha)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let title = self.shows_panorama();
+        if title {
+            self.sync_shulkds_panorama();
+        }
         let (yaw, pitch) = if title {
             // PanoramaRenderer: the title cube spins at 0.1 degrees per tick, pitched 10 degrees.
             (
@@ -16820,7 +16966,8 @@ impl Game<'_> {
         {
             let overlay_loading = self.remote_overlay_active();
             let sec_size = comp.size();
-            if self.should_present_shulkds_bottom(sec_size) {
+            let force_fade = shulkds_fade_alpha.is_some();
+            if self.should_present_shulkds_bottom(sec_size) || force_fade {
                 let mut sec_hud = horizon_client::hud::HudBatch::new_shulkds_bottom(
                     sec_size,
                     self.shulkds.config.touch_gui_scale,
@@ -16835,6 +16982,18 @@ impl Game<'_> {
                     self.draw_shulkds_loading_bottom(&mut sec_hud, &bottom_rect);
                 } else {
                     self.draw_shulkds_bottom_dashboard(&mut sec_hud, &bottom_rect);
+                }
+                if let Some(a) = shulkds_fade_alpha {
+                    let alpha_u8 = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let black = u32::from(alpha_u8) << 24;
+                    sec_hud.fill(
+                        &self.gui.atlas,
+                        bottom_rect.x,
+                        bottom_rect.y,
+                        bottom_rect.width,
+                        bottom_rect.height,
+                        black,
+                    );
                 }
                 if let Some(r) = self.renderer.as_mut() {
                     comp.present_hud_surface(|target, depth, size| {
@@ -18450,6 +18609,13 @@ impl Game<'_> {
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    if self
+                        .pending_save
+                        .as_ref()
+                        .is_some_and(|s| s.needs_preview())
+                    {
+                        self.capture_world_preview_now();
+                    }
                     if let Err(error) = self.render_closing_save() {
                         self.error = Some(error);
                         self.exit_on_error(event_loop);
@@ -20256,7 +20422,7 @@ impl<'a> Game<'a> {
             .unwrap_or_else(|| GameCpuResources::load(&root))?;
         let world = World::new(res.facts().air, 0);
         let shulkds_config = horizon_client::dual_screen::DualScreenConfig {
-            enabled: true,
+            enabled: std::env::var("SHULKDS_DISABLED").as_deref() != Ok("1"),
             mode: options
                 .shulkds_mode
                 .unwrap_or(horizon_client::dual_screen::DualScreenMode::Emulated),
@@ -20649,6 +20815,7 @@ impl<'a> Game<'a> {
             creative_screen: prepared.creative_screen,
             legacy_creative: Default::default(),
             legacy_crafting: Default::default(),
+            shulkds_options: Default::default(),
             shulkds_title: Default::default(),
             control: None,
             agent_control_on: false,
@@ -20738,7 +20905,10 @@ impl<'a> Game<'a> {
             saved_for_background: false,
             pending_save: None,
             frame_drawn: true,
+            active_shulkds_panorama: horizon_client::extras::ShulkdsPanorama::Vanilla,
+            shulkds_loading_fade: None,
             world_icon: None,
+            world_preview_path: None,
             forced_hit: None,
             tick_hit: None,
             tick_mob: None,
@@ -21292,14 +21462,14 @@ const NUMERIC_KEYS: [KeyCode; 11] = [
 const STAGE_LINES: [&str; 10] = [
     "Loading menu",
     "Loading assets",
+    "Loading biomes & collision",
     "Loading block facts",
-    "Loading biomes",
     "Loading pack tables",
-    "Loading collision",
+    "Loading world resources",
     "Loading items",
     "Loading recipes",
-    "Loading world resources",
-    "World resources ready",
+    "Finalizing resources",
+    "Ready",
 ];
 
 /// The background loader's checkpoint, read by the loading screen each frame.
@@ -21323,7 +21493,7 @@ impl Progress {
         }
     }
     fn set(&self, stage: u32) {
-        self.value.store(stage, Ordering::Relaxed);
+        self.value.fetch_max(stage, Ordering::Relaxed);
     }
     fn note(&self, line: Option<String>) {
         *self
@@ -21511,7 +21681,7 @@ fn load_core(
         Err(e) => return Ok(Err(e)),
     };
     let gameplay = gameplay?;
-    progress.set(3);
+    progress.set(2);
     Ok(Ok(CoreTables {
         gameplay,
         biomes: biomes?,
@@ -21546,7 +21716,7 @@ fn gameplay_tables(
             .any(|s| !s.name.starts_with("minecraft:")),
     );
     drop(facts_step);
-    progress.set(2);
+    progress.set(3);
     let (light, motion) = std::thread::scope(|scope| {
         let light = Step::spawn(scope, parallel, || {
             startup::time("core.light", || {
@@ -22733,6 +22903,10 @@ impl Loading {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         horizon_client::hud::GUI_SCALE.store(self.settings.gui_scale, Ordering::Relaxed);
+        horizon_client::hud::set_shulkds_dark_mode(self.settings.extras.shulkds_dark_mode);
+        horizon_client::hud::set_shulkds_ui_active(
+            std::env::var("SHULKDS_DISABLED").as_deref() != Ok("1"),
+        );
         self.window = Some(window);
     }
     /// The window is going away (Android): its surface goes with it, and the log is flushed
@@ -22892,6 +23066,10 @@ impl Loading {
         ) {
             Ok(r) => {
                 horizon_client::hud::GUI_SCALE.store(self.settings.gui_scale, Ordering::Relaxed);
+                horizon_client::hud::set_shulkds_dark_mode(self.settings.extras.shulkds_dark_mode);
+                horizon_client::hud::set_shulkds_ui_active(
+                    std::env::var("SHULKDS_DISABLED").as_deref() != Ok("1"),
+                );
                 self.renderer = Some(r);
             }
             Err(e) => self.error = Some(e),
@@ -23240,6 +23418,11 @@ impl Loading {
         game.panorama_rotation = self.panorama_rotation;
         self.menu.handoff(&mut game);
         game.apply_settings();
+        if game.shulkds.config.enabled {
+            game.shulkds_loading_fade = Some(ShulkdsLoadingFade::WaitingForBottom {
+                since: Instant::now(),
+            });
+        }
         game.previous = Instant::now();
         log::info!(
             "Horizon: startup handoff {} ms (renderer {} ms, start_game {} ms)",

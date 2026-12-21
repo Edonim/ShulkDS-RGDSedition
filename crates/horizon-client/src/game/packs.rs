@@ -366,6 +366,9 @@ impl Game<'_> {
         self.options.resources = root.clone();
         self.pack = pack;
         self.gui = gui;
+        // Re-apply the user's selected ShulkDS panorama after the new resources load.
+        self.active_shulkds_panorama = horizon_client::extras::ShulkdsPanorama::Vanilla;
+        self.sync_shulkds_panorama();
         // The new atlas's skin and map slots are blank: players and maps
         // upload into it again instead of naming sprites it does not have.
         self.skin_slots.forget();

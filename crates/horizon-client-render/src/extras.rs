@@ -152,6 +152,9 @@ pub struct Extras {
     pub cosmetics_others: bool,
     /// ShulkDS: where the gameplay hotbar appears (`bottom`, `top`, or `classic`).
     pub shulkds_hotbar: crate::dual_screen::HotbarPosition,
+    /// ShulkDS: tapping the bottom hotbar on the Inventory tab quick-switches the held slot;
+    /// hotbar items can only be moved or replaced by dragging and dropping.
+    pub shulkds_hotbar_drag_only: bool,
     /// ShulkDS: use the classic manual 2x2 / 3x3 crafting grid + recipe book instead of Console crafting.
     pub shulkds_classic_crafting: bool,
     /// ShulkDS: open the classic top-screen survival/creative inventory instead of bottom/Legacy4J menus.
@@ -160,6 +163,238 @@ pub struct Extras {
     pub shulkds_auto_updates: bool,
     /// ShulkDS: low-power sleep behavior when closing a clamshell dual-screen device.
     pub shulkds_lid_sleep: crate::dual_screen::LidSleepMode,
+    /// ShulkDS: optional dark gray theme across menus, panels, and Legacy4J UIs.
+    pub shulkds_dark_mode: bool,
+    /// ShulkDS: selectable title-screen panorama background.
+    pub shulkds_panorama: ShulkdsPanorama,
+    /// ShulkDS: selectable tiled block texture on the bottom screen.
+    pub shulkds_backdrop: ShulkdsBackdrop,
+}
+
+/// Selectable tiled block texture behind the bottom-screen dashboard and menus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShulkdsBackdrop {
+    #[default]
+    Dirt,
+    Stone,
+    Cobblestone,
+    StoneBricks,
+    Deepslate,
+    DeepslateBricks,
+    OakPlanks,
+    SprucePlanks,
+    DarkOakPlanks,
+    Netherrack,
+    Obsidian,
+    EndStone,
+    PurpurBlock,
+}
+
+impl ShulkdsBackdrop {
+    pub const ALL: &'static [Self] = &[
+        Self::Dirt,
+        Self::Stone,
+        Self::Cobblestone,
+        Self::StoneBricks,
+        Self::Deepslate,
+        Self::DeepslateBricks,
+        Self::OakPlanks,
+        Self::SprucePlanks,
+        Self::DarkOakPlanks,
+        Self::Netherrack,
+        Self::Obsidian,
+        Self::EndStone,
+        Self::PurpurBlock,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dirt => "dirt",
+            Self::Stone => "stone",
+            Self::Cobblestone => "cobblestone",
+            Self::StoneBricks => "stone_bricks",
+            Self::Deepslate => "deepslate",
+            Self::DeepslateBricks => "deepslate_bricks",
+            Self::OakPlanks => "oak_planks",
+            Self::SprucePlanks => "spruce_planks",
+            Self::DarkOakPlanks => "dark_oak_planks",
+            Self::Netherrack => "netherrack",
+            Self::Obsidian => "obsidian",
+            Self::EndStone => "end_stone",
+            Self::PurpurBlock => "purpur_block",
+        }
+    }
+
+    pub fn sprite(self) -> &'static str {
+        match self {
+            Self::Dirt => "block/dirt",
+            Self::Stone => "block/stone",
+            Self::Cobblestone => "block/cobblestone",
+            Self::StoneBricks => "block/stone_bricks",
+            Self::Deepslate => "block/deepslate",
+            Self::DeepslateBricks => "block/deepslate_bricks",
+            Self::OakPlanks => "block/oak_planks",
+            Self::SprucePlanks => "block/spruce_planks",
+            Self::DarkOakPlanks => "block/dark_oak_planks",
+            Self::Netherrack => "block/netherrack",
+            Self::Obsidian => "block/obsidian",
+            Self::EndStone => "block/end_stone",
+            Self::PurpurBlock => "block/purpur_block",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dirt => "Dirt",
+            Self::Stone => "Stone",
+            Self::Cobblestone => "Cobblestone",
+            Self::StoneBricks => "Stone Bricks",
+            Self::Deepslate => "Deepslate",
+            Self::DeepslateBricks => "Deepslate Bricks",
+            Self::OakPlanks => "Oak Planks",
+            Self::SprucePlanks => "Spruce Planks",
+            Self::DarkOakPlanks => "Dark Oak Planks",
+            Self::Netherrack => "Netherrack",
+            Self::Obsidian => "Obsidian",
+            Self::EndStone => "End Stone",
+            Self::PurpurBlock => "Purpur Block",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|b| b.name().eq_ignore_ascii_case(value.trim()))
+            .unwrap_or(Self::Dirt)
+    }
+
+    pub fn cycle(self, back: bool) -> Self {
+        let idx = Self::ALL.iter().position(|&b| b == self).unwrap_or(0);
+        let len = Self::ALL.len();
+        let next = if back {
+            (idx + len - 1) % len
+        } else {
+            (idx + 1) % len
+        };
+        Self::ALL[next]
+    }
+}
+
+/// Selectable title-screen background panorama in ShulkDS Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShulkdsPanorama {
+    ShulkdsEnd,
+    #[default]
+    Vanilla,
+    Classic,
+    ConsoleTu1,
+    ConsoleTu5,
+    ConsoleTu12,
+    ConsoleTu19,
+    ConsoleTu31,
+    ConsoleTu46,
+    ConsoleTu69,
+    Aquatic,
+    Village,
+    BuzzyBees,
+    Nether,
+    CavesCliffs1,
+    CavesCliffs2,
+    TheWild,
+    TrailsTales,
+    TrickyTrials,
+}
+
+impl ShulkdsPanorama {
+    pub const ALL: &'static [Self] = &[
+        Self::ShulkdsEnd,
+        Self::Vanilla,
+        Self::Classic,
+        Self::ConsoleTu1,
+        Self::ConsoleTu5,
+        Self::ConsoleTu12,
+        Self::ConsoleTu19,
+        Self::ConsoleTu31,
+        Self::ConsoleTu46,
+        Self::ConsoleTu69,
+        Self::Aquatic,
+        Self::Village,
+        Self::BuzzyBees,
+        Self::Nether,
+        Self::CavesCliffs1,
+        Self::CavesCliffs2,
+        Self::TheWild,
+        Self::TrailsTales,
+        Self::TrickyTrials,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ShulkdsEnd => "shulkds_end",
+            Self::Vanilla => "vanilla",
+            Self::Classic => "classic",
+            Self::ConsoleTu1 => "console_tu1",
+            Self::ConsoleTu5 => "console_tu5",
+            Self::ConsoleTu12 => "console_tu12",
+            Self::ConsoleTu19 => "console_tu19",
+            Self::ConsoleTu31 => "console_tu31",
+            Self::ConsoleTu46 => "console_tu46",
+            Self::ConsoleTu69 => "console_tu69",
+            Self::Aquatic => "aquatic",
+            Self::Village => "village",
+            Self::BuzzyBees => "buzzy_bees",
+            Self::Nether => "nether",
+            Self::CavesCliffs1 => "caves_cliffs_1",
+            Self::CavesCliffs2 => "caves_cliffs_2",
+            Self::TheWild => "the_wild",
+            Self::TrailsTales => "trails_tales",
+            Self::TrickyTrials => "tricky_trials",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ShulkdsEnd => "ShulkDS End",
+            Self::Vanilla => "Vanilla",
+            Self::Classic => "Classic",
+            Self::ConsoleTu1 => "Console TU1",
+            Self::ConsoleTu5 => "Console TU5",
+            Self::ConsoleTu12 => "Console TU12",
+            Self::ConsoleTu19 => "Console TU19",
+            Self::ConsoleTu31 => "Console TU31",
+            Self::ConsoleTu46 => "Console TU46",
+            Self::ConsoleTu69 => "Console TU69",
+            Self::Aquatic => "Aquatic",
+            Self::Village => "Village",
+            Self::BuzzyBees => "Buzzy Bees",
+            Self::Nether => "Nether",
+            Self::CavesCliffs1 => "Caves & Cliffs I",
+            Self::CavesCliffs2 => "Caves & Cliffs II",
+            Self::TheWild => "The Wild",
+            Self::TrailsTales => "Trails & Tales",
+            Self::TrickyTrials => "Tricky Trials",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|p| p.name().eq_ignore_ascii_case(value.trim()))
+            .unwrap_or(Self::ShulkdsEnd)
+    }
+
+    pub fn cycle(self, back: bool) -> Self {
+        let idx = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
+        let len = Self::ALL.len();
+        let next = if back {
+            (idx + len - 1) % len
+        } else {
+            (idx + 1) % len
+        };
+        Self::ALL[next]
+    }
 }
 impl Default for Extras {
     fn default() -> Self {
@@ -208,10 +443,14 @@ impl Default for Extras {
             cosmetics_mine: true,
             cosmetics_others: true,
             shulkds_hotbar: crate::dual_screen::HotbarPosition::BottomScreenBottom,
+            shulkds_hotbar_drag_only: false,
             shulkds_classic_crafting: false,
             shulkds_classic_inventory: false,
             shulkds_auto_updates: true,
             shulkds_lid_sleep: crate::dual_screen::LidSleepMode::Pause,
+            shulkds_dark_mode: false,
+            shulkds_panorama: ShulkdsPanorama::Vanilla,
+            shulkds_backdrop: ShulkdsBackdrop::Dirt,
         }
     }
 }
@@ -311,6 +550,9 @@ impl Extras {
                 "shulkdsHotbar" => {
                     e.shulkds_hotbar = crate::dual_screen::HotbarPosition::parse(value);
                 }
+                "shulkdsHotbarDragOnly" => {
+                    e.shulkds_hotbar_drag_only = flag(e.shulkds_hotbar_drag_only);
+                }
                 "shulkdsClassicCrafting" => {
                     e.shulkds_classic_crafting = flag(e.shulkds_classic_crafting);
                 }
@@ -321,6 +563,9 @@ impl Extras {
                 "shulkdsLidSleep" => {
                     e.shulkds_lid_sleep = crate::dual_screen::LidSleepMode::parse(value);
                 }
+                "shulkdsDarkMode" => e.shulkds_dark_mode = flag(e.shulkds_dark_mode),
+                "shulkdsPanorama" => e.shulkds_panorama = ShulkdsPanorama::parse(value),
+                "shulkdsBackdrop" => e.shulkds_backdrop = ShulkdsBackdrop::parse(value),
                 _ => {}
             }
         }
@@ -328,7 +573,7 @@ impl Extras {
     }
     pub fn serialize(&self) -> String {
         format!(
-            "fullbright:{}\ndynamicLights:{}\nzoom:{}\nzoomKey:{}\nzoomLevel:{}\nzoomSmooth:{}\nzoomSensitivity:{}\nfps:{}\nfpsCorner:{}\nfpsLows:{}\nkeystrokes:{}\nkeystrokesCorner:{}\nkeystrokesCps:{}\nmovedToMods:{}\nminimap:{}\nminimapCorner:{}\nminimapSize:{}\nminimapShape:{}\nminimapZoom:{}\nminimapRotate:{}\nautoReconnect:{}\nuiSoundReserve:{}\nownNameTag:{}\nhideBlockParticles:{}\nmouseTweaks:{}\nmouseTweaksWheel:{}\nsort:{}\nsortKey:{}\nchatAnimation:{}\nchatIndicator:{}\n{}:{}\nagentControl:{}\nreproKeys:{}\ndiscordPresence:{}\nsplitscreen:{}\nsplitscreenTwo:{}\nsplitscreenThree:{}\nsplitscreenNames:{}\nwheelCyclesSettings:{}\nmusicOff:{}\nmusicPage:{}\ncosmeticsMine:{}\ncosmeticsOthers:{}\nshulkdsHotbar:{}\nshulkdsClassicCrafting:{}\nshulkdsClassicInventory:{}\nshulkdsAutoUpdates:{}\nshulkdsLidSleep:{}\n",
+            "fullbright:{}\ndynamicLights:{}\nzoom:{}\nzoomKey:{}\nzoomLevel:{}\nzoomSmooth:{}\nzoomSensitivity:{}\nfps:{}\nfpsCorner:{}\nfpsLows:{}\nkeystrokes:{}\nkeystrokesCorner:{}\nkeystrokesCps:{}\nmovedToMods:{}\nminimap:{}\nminimapCorner:{}\nminimapSize:{}\nminimapShape:{}\nminimapZoom:{}\nminimapRotate:{}\nautoReconnect:{}\nuiSoundReserve:{}\nownNameTag:{}\nhideBlockParticles:{}\nmouseTweaks:{}\nmouseTweaksWheel:{}\nsort:{}\nsortKey:{}\nchatAnimation:{}\nchatIndicator:{}\n{}:{}\nagentControl:{}\nreproKeys:{}\ndiscordPresence:{}\nsplitscreen:{}\nsplitscreenTwo:{}\nsplitscreenThree:{}\nsplitscreenNames:{}\nwheelCyclesSettings:{}\nmusicOff:{}\nmusicPage:{}\ncosmeticsMine:{}\ncosmeticsOthers:{}\nshulkdsHotbar:{}\nshulkdsHotbarDragOnly:{}\nshulkdsClassicCrafting:{}\nshulkdsClassicInventory:{}\nshulkdsAutoUpdates:{}\nshulkdsLidSleep:{}\nshulkdsDarkMode:{}\nshulkdsPanorama:{}\nshulkdsBackdrop:{}\n",
             bool_text(self.fullbright),
             bool_text(self.dynamic_lights),
             bool_text(self.zoom),
@@ -378,10 +623,14 @@ impl Extras {
             bool_text(self.cosmetics_mine),
             bool_text(self.cosmetics_others),
             self.shulkds_hotbar.name(),
+            bool_text(self.shulkds_hotbar_drag_only),
             bool_text(self.shulkds_classic_crafting),
             bool_text(self.shulkds_classic_inventory),
             bool_text(self.shulkds_auto_updates),
             self.shulkds_lid_sleep.name(),
+            bool_text(self.shulkds_dark_mode),
+            self.shulkds_panorama.name(),
+            self.shulkds_backdrop.name(),
         )
     }
     /// Binds the extra key `name` (`SORT_KEY`); false for
@@ -534,21 +783,29 @@ pub enum Item {
     CosmeticsOthers,
     /// ShulkDS dual-screen & update options.
     ShulkdsHotbar,
+    ShulkdsHotbarDragOnly,
     ShulkdsClassicCrafting,
     ShulkdsClassicInventory,
     ShulkdsAutoUpdates,
     ShulkdsLidSleep,
+    ShulkdsDarkMode,
+    ShulkdsPanorama,
+    ShulkdsBackdrop,
 }
 /// The Extras page: headers (language keys) and items.
 pub fn rows() -> Vec<Result<Item, &'static str>> {
     use Item::*;
     let mut rows = vec![
         Err("horizon.extras.header.shulkds"),
+        Ok(ShulkdsDarkMode),
         Ok(ShulkdsHotbar),
+        Ok(ShulkdsHotbarDragOnly),
         Ok(ShulkdsLidSleep),
         Ok(ShulkdsClassicCrafting),
         Ok(ShulkdsClassicInventory),
         Ok(ShulkdsAutoUpdates),
+        Ok(ShulkdsPanorama),
+        Ok(ShulkdsBackdrop),
         Err("horizon.extras.header.lighting"),
         Ok(Fullbright),
         Ok(DynamicLights),
@@ -607,10 +864,14 @@ impl Item {
             Item::CosmeticsMine => "horizon.extras.cosmetics_mine",
             Item::CosmeticsOthers => "horizon.extras.cosmetics_others",
             Item::ShulkdsHotbar => "horizon.extras.shulkds_hotbar",
+            Item::ShulkdsHotbarDragOnly => "horizon.extras.shulkds_hotbar_drag_only",
             Item::ShulkdsClassicCrafting => "horizon.extras.shulkds_classic_crafting",
             Item::ShulkdsClassicInventory => "horizon.extras.shulkds_classic_inventory",
             Item::ShulkdsAutoUpdates => "horizon.extras.shulkds_auto_updates",
             Item::ShulkdsLidSleep => "horizon.extras.shulkds_lid_sleep",
+            Item::ShulkdsDarkMode => "horizon.extras.shulkds_dark_mode",
+            Item::ShulkdsPanorama => "horizon.extras.shulkds_panorama",
+            Item::ShulkdsBackdrop => "horizon.extras.shulkds_backdrop",
         }
     }
     /// The language key of the description shown as the row's tooltip.
@@ -638,10 +899,14 @@ impl Item {
             Item::CosmeticsMine => "horizon.extras.cosmetics_mine.tooltip",
             Item::CosmeticsOthers => "horizon.extras.cosmetics_others.tooltip",
             Item::ShulkdsHotbar => "horizon.extras.shulkds_hotbar.tooltip",
+            Item::ShulkdsHotbarDragOnly => "horizon.extras.shulkds_hotbar_drag_only.tooltip",
             Item::ShulkdsClassicCrafting => "horizon.extras.shulkds_classic_crafting.tooltip",
             Item::ShulkdsClassicInventory => "horizon.extras.shulkds_classic_inventory.tooltip",
             Item::ShulkdsAutoUpdates => "horizon.extras.shulkds_auto_updates.tooltip",
             Item::ShulkdsLidSleep => "horizon.extras.shulkds_lid_sleep.tooltip",
+            Item::ShulkdsDarkMode => "horizon.extras.shulkds_dark_mode.tooltip",
+            Item::ShulkdsPanorama => "horizon.extras.shulkds_panorama.tooltip",
+            Item::ShulkdsBackdrop => "horizon.extras.shulkds_backdrop.tooltip",
         }
     }
     /// The caption in the current language (English when the key is missing).
@@ -678,10 +943,14 @@ impl Item {
             Item::CosmeticsMine => "My cosmetics",
             Item::CosmeticsOthers => "Other players' cosmetics",
             Item::ShulkdsHotbar => "Hotbar Position",
+            Item::ShulkdsHotbarDragOnly => "Drag-Only Hotbar",
             Item::ShulkdsClassicCrafting => "Classic Crafting",
             Item::ShulkdsClassicInventory => "Classic Inventory",
             Item::ShulkdsAutoUpdates => "Auto Updates",
             Item::ShulkdsLidSleep => "Lid Sleep Mode",
+            Item::ShulkdsDarkMode => "Dark Mode",
+            Item::ShulkdsPanorama => "Title Panorama",
+            Item::ShulkdsBackdrop => "Bottom Backdrop",
         }
     }
     /// The switch this setting belongs to: it does nothing while that is off.
@@ -710,10 +979,14 @@ impl Item {
             | CosmeticsMine
             | CosmeticsOthers
             | ShulkdsHotbar
+            | ShulkdsHotbarDragOnly
             | ShulkdsClassicCrafting
             | ShulkdsClassicInventory
             | ShulkdsAutoUpdates
-            | ShulkdsLidSleep => {
+            | ShulkdsLidSleep
+            | ShulkdsDarkMode
+            | ShulkdsPanorama
+            | ShulkdsBackdrop => {
                 return None;
             }
         })
@@ -783,6 +1056,9 @@ impl Item {
             Item::ShulkdsHotbar => {
                 "Choose where the gameplay hotbar appears: bottom of the bottom screen, top of the bottom screen, or classic under the XP bar on the top screen."
             }
+            Item::ShulkdsHotbarDragOnly => {
+                "Only replace or move hotbar items by dragging and dropping. Tapping the bottom hotbar on the Inventory tab quick-switches your held item instead."
+            }
             Item::ShulkdsClassicCrafting => {
                 "Use the classic Java manual 2x2 and 3x3 crafting grid with the recipe book instead of the Console Edition tabbed crafting menu."
             }
@@ -794,6 +1070,15 @@ impl Item {
             }
             Item::ShulkdsLidSleep => {
                 "Put ShulkDS into low-power sleep when closing your clamshell handheld: wake onto the Pause menu, resume straight into gameplay like a 3DS, or turn lid sleep off."
+            }
+            Item::ShulkdsDarkMode => {
+                "Use dark gray panels, tabs, and menus across all ShulkDS UIs instead of light gray."
+            }
+            Item::ShulkdsPanorama => {
+                "Choose the rotating background panorama shown on the title screen."
+            }
+            Item::ShulkdsBackdrop => {
+                "Choose the tiled block texture behind the bottom-screen dashboard and menus."
             }
         }
     }
@@ -814,10 +1099,14 @@ impl Item {
             | Item::Splitscreen
             | Item::WheelCyclesSettings
             | Item::ShulkdsHotbar
+            | Item::ShulkdsHotbarDragOnly
             | Item::ShulkdsClassicCrafting
             | Item::ShulkdsClassicInventory
             | Item::ShulkdsAutoUpdates
-            | Item::ShulkdsLidSleep => Some(Cost::None),
+            | Item::ShulkdsLidSleep
+            | Item::ShulkdsDarkMode
+            | Item::ShulkdsPanorama
+            | Item::ShulkdsBackdrop => Some(Cost::None),
             Item::CosmeticsMine | Item::CosmeticsOthers => Some(Cost::Low),
             _ => None,
         }
@@ -845,9 +1134,11 @@ impl Item {
             Item::WheelCyclesSettings => e.wheel_cycles_settings,
             Item::CosmeticsMine => e.cosmetics_mine,
             Item::CosmeticsOthers => e.cosmetics_others,
+            Item::ShulkdsHotbarDragOnly => e.shulkds_hotbar_drag_only,
             Item::ShulkdsClassicCrafting => e.shulkds_classic_crafting,
             Item::ShulkdsClassicInventory => e.shulkds_classic_inventory,
             Item::ShulkdsAutoUpdates => e.shulkds_auto_updates,
+            Item::ShulkdsDarkMode => e.shulkds_dark_mode,
             _ => return None,
         })
     }
@@ -862,6 +1153,8 @@ impl Item {
                 e.shulkds_lid_sleep.label_key(),
                 e.shulkds_lid_sleep.short_label(),
             ),
+            Item::ShulkdsPanorama => e.shulkds_panorama.label().to_owned(),
+            Item::ShulkdsBackdrop => e.shulkds_backdrop.label().to_owned(),
             other => match other.switch(e) {
                 Some(true) => crate::lang::get_or("On", "On"),
                 _ => crate::lang::get_or("Off", "Off"),
@@ -893,6 +1186,9 @@ impl Item {
             Item::CosmeticsMine => e.cosmetics_mine = !e.cosmetics_mine,
             Item::CosmeticsOthers => e.cosmetics_others = !e.cosmetics_others,
             Item::ShulkdsHotbar => e.shulkds_hotbar = e.shulkds_hotbar.cycle(back),
+            Item::ShulkdsHotbarDragOnly => {
+                e.shulkds_hotbar_drag_only = !e.shulkds_hotbar_drag_only;
+            }
             Item::ShulkdsClassicCrafting => {
                 e.shulkds_classic_crafting = !e.shulkds_classic_crafting
             }
@@ -901,6 +1197,9 @@ impl Item {
             }
             Item::ShulkdsAutoUpdates => e.shulkds_auto_updates = !e.shulkds_auto_updates,
             Item::ShulkdsLidSleep => e.shulkds_lid_sleep = e.shulkds_lid_sleep.cycle(back),
+            Item::ShulkdsDarkMode => e.shulkds_dark_mode = !e.shulkds_dark_mode,
+            Item::ShulkdsPanorama => e.shulkds_panorama = e.shulkds_panorama.cycle(back),
+            Item::ShulkdsBackdrop => e.shulkds_backdrop = e.shulkds_backdrop.cycle(back),
             Item::SortKey => {}
         }
     }
@@ -1084,6 +1383,8 @@ mod tests {
             e.shulkds_hotbar,
             crate::dual_screen::HotbarPosition::BottomScreenBottom
         );
+        assert!(!e.shulkds_hotbar_drag_only);
+        assert!(!e.shulkds_dark_mode);
         assert!(!e.shulkds_classic_crafting);
         assert!(!e.shulkds_classic_inventory);
         assert!(e.shulkds_auto_updates);
@@ -1104,9 +1405,11 @@ mod tests {
             e.shulkds_lid_sleep,
             crate::dual_screen::LidSleepMode::InstantResume
         );
+        Item::ShulkdsHotbarDragOnly.cycle(&mut e, false);
         Item::ShulkdsClassicCrafting.cycle(&mut e, false);
         Item::ShulkdsClassicInventory.cycle(&mut e, false);
         Item::ShulkdsAutoUpdates.cycle(&mut e, false);
+        assert!(e.shulkds_hotbar_drag_only);
         assert!(e.shulkds_classic_crafting);
         assert!(e.shulkds_classic_inventory);
         assert!(!e.shulkds_auto_updates);

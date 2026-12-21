@@ -1223,6 +1223,12 @@ impl Game<'_> {
     }
 
     pub(super) fn lan_open(&mut self, settings: LanSettings) -> Result<()> {
+        self.lan_open_with_message(settings, true)
+    }
+    pub(super) fn lan_open_silent(&mut self, settings: LanSettings) -> Result<()> {
+        self.lan_open_with_message(settings, false)
+    }
+    fn lan_open_with_message(&mut self, settings: LanSettings, announce: bool) -> Result<()> {
         let port = if let Some(server) = &self.integrated {
             // ShareToLanScreen: IntegratedServer.publishServer.
             server
@@ -1233,10 +1239,12 @@ impl Game<'_> {
         } else {
             return Err("no world of this game to open".into());
         };
-        self.system_message(Text::translate(
-            "menu.multiplayerOptions.publish.started.lan",
-            &[Text::literal(port.to_string())],
-        ));
+        if announce {
+            self.system_message(Text::translate(
+                "menu.multiplayerOptions.publish.started.lan",
+                &[Text::literal(port.to_string())],
+            ));
+        }
         Ok(())
     }
     /// Start the network side and the play-state hub: for the LAN (with the

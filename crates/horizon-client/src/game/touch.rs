@@ -516,7 +516,8 @@ impl Game<'_> {
 
     /// A screen opened in a world that the back key or the close button leaves.
     fn touch_closable(&self) -> bool {
-        self.title.is_none()
+        !self.shulkds.config.enabled
+            && self.title.is_none()
             && (!matches!(self.screen, Screen::Playing | Screen::Dead) || self.over_world_screen())
     }
 

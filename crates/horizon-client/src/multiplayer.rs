@@ -856,6 +856,77 @@ impl Screen {
     /// An EditBox and its label: the label at `label_y` (one pixel in, in
     /// 0xA0A0A0), the 200x20 box at `box_y`. The box is the same `EditBox`
     /// the world screens edit (`Caret`): cursor, selection and scrolling.
+    /// Draws a Legacy4J beveled panel, recessed frame, and dark stone card
+    /// tightly wrapping `content_top..btn_bottom` for centered 200px dialogs.
+    fn draw_dialog_panel(
+        atlas: &HudAtlas,
+        batch: &mut HudBatch,
+        w: f32,
+        h: f32,
+        title_str: &str,
+        content_top: f32,
+        btn_bottom: f32,
+    ) {
+        batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 128));
+        let card_w = 248.0_f32.min(w - 8.0);
+        let sy = (content_top - 10.0).max(36.0);
+        let desired_bottom = btn_bottom + 8.0;
+        let ry = sy - 6.0;
+        let card_y = (ry - 24.0).max(2.0);
+        let card_h = (desired_bottom + 14.0 - card_y).min(h - card_y - 2.0);
+        let rh = ((card_y + card_h - 8.0) - ry).max(40.0);
+        let sh = (rh - 12.0).max(32.0);
+        let ox = (half(w) - card_w * 0.5).floor();
+        crate::ui::nine_slice_scaled(
+            batch,
+            atlas,
+            "legacy/tiles/panel",
+            24,
+            24,
+            [8; 4],
+            ox,
+            card_y,
+            card_w,
+            card_h,
+            u32::MAX,
+        );
+        let pad = 8.0;
+        let ix = ox + pad;
+        let iw = card_w - pad * 2.0;
+        if atlas.sprites.contains_key("legacy/tiles/panel_recess") {
+            crate::ui::nine_slice_scaled(
+                batch,
+                atlas,
+                "legacy/tiles/panel_recess",
+                24,
+                24,
+                [8; 4],
+                ix,
+                ry,
+                iw,
+                rh,
+                u32::MAX,
+            );
+        }
+        let (sx, sw) = (ix + 6.0, iw - 12.0);
+        let border = rgba(22, 22, 24, 255);
+        batch.fill(atlas, sx, sy, sw, sh, rgba(42, 42, 46, 255));
+        batch.fill(atlas, sx, sy, sw, 1.0, border);
+        batch.fill(atlas, sx, sy + sh - 1.0, sw, 1.0, border);
+        batch.fill(atlas, sx, sy, 1.0, sh, border);
+        batch.fill(atlas, sx + sw - 1.0, sy, 1.0, sh, border);
+        let tw = HudBatch::text_width(atlas, title_str);
+        let title_y = card_y + ((ry - card_y - 9.0) * 0.5).floor().max(6.0);
+        batch.text(
+            atlas,
+            title_str,
+            (half(w) - tw * 0.5).floor(),
+            title_y,
+            rgba(52, 52, 56, 255),
+            false,
+        );
+    }
+
     fn field(
         atlas: &HudAtlas,
         batch: &mut HudBatch,
@@ -1283,16 +1354,26 @@ impl Screen {
                 focus,
                 ..
             } => {
-                centered(
-                    batch,
-                    &if index.is_some() {
-                        crate::lang::get_or("manageServer.edit.title", "Edit Server Info")
-                    } else {
-                        crate::lang::get_or("manageServer.add.title", "Add Server")
-                    },
-                    17.0,
-                    u32::MAX,
-                );
+                let themed = crate::hud::shulkds_ui_active()
+                    && atlas.sprites.contains_key("legacy/tiles/panel");
+                let title_str = if index.is_some() {
+                    crate::lang::get_or("manageServer.edit.title", "Edit Server Info")
+                } else {
+                    crate::lang::get_or("manageServer.add.title", "Add Server")
+                };
+                if themed {
+                    Self::draw_dialog_panel(
+                        atlas,
+                        batch,
+                        w,
+                        h,
+                        &title_str,
+                        53.0,
+                        quarter(h) + 120.0 + 18.0 + 20.0,
+                    );
+                } else {
+                    centered(batch, &title_str, 17.0, u32::MAX);
+                }
                 // ManageServerScreen: labels at 53 and 94, boxes at 66 and 106.
                 Self::field(
                     atlas,
@@ -1322,12 +1403,22 @@ impl Screen {
             Self::Direct { address } => {
                 // DirectJoinServerScreen: the title at 20, the label at 100
                 // and the box at 116.
-                centered(
-                    batch,
-                    &crate::lang::get_or("selectServer.direct", "Direct Connection"),
-                    20.0,
-                    u32::MAX,
-                );
+                let themed = crate::hud::shulkds_ui_active()
+                    && atlas.sprites.contains_key("legacy/tiles/panel");
+                let title_str = crate::lang::get_or("selectServer.direct", "Direct Connection");
+                if themed {
+                    Self::draw_dialog_panel(
+                        atlas,
+                        batch,
+                        w,
+                        h,
+                        &title_str,
+                        100.0,
+                        quarter(h) + 120.0 + 12.0 + 20.0,
+                    );
+                } else {
+                    centered(batch, &title_str, 20.0, u32::MAX);
+                }
                 Self::field(
                     atlas,
                     batch,
@@ -1351,9 +1442,18 @@ impl Screen {
                     ),
                     &[Text::literal(name.clone())],
                 );
-                let message = atlas.font.split(&warning, (w.ceil() - 50.0).max(1.0));
+                let themed = crate::hud::shulkds_ui_active()
+                    && atlas.sprites.contains_key("legacy/tiles/panel");
+                let wrap_w = if themed {
+                    312.0
+                } else {
+                    (w.ceil() - 50.0).max(1.0)
+                };
+                let message = atlas.font.split(&warning, wrap_w);
                 lines.set(message.len());
                 let top = confirm_top(h, message.len());
+                let btn_bottom = top + 41.0 + message.len() as f32 * 9.0 + 20.0;
+                crate::ui::shulkds_dialog_panel(batch, atlas, w, h, None, top, btn_bottom, 344.0);
                 centered(
                     batch,
                     &crate::lang::get_or(
@@ -1368,12 +1468,20 @@ impl Screen {
                 }
             }
             Self::Friend { code, relay, focus } => {
-                centered(
+                let title_str =
+                    crate::lang::get_or("horizon.multiplayer.join_friend", "Join a Friend");
+                if !crate::ui::shulkds_dialog_panel(
                     batch,
-                    &crate::lang::get_or("horizon.multiplayer.join_friend", "Join a Friend"),
-                    20.0,
-                    u32::MAX,
-                );
+                    atlas,
+                    w,
+                    h,
+                    Some(&title_str),
+                    53.0,
+                    quarter(h) + 120.0 + 18.0 + 20.0,
+                    248.0,
+                ) {
+                    centered(batch, &title_str, 20.0, u32::MAX);
+                }
                 Self::field(
                     atlas,
                     batch,
@@ -1400,13 +1508,13 @@ impl Screen {
                 );
             }
             Self::Disconnected { reason, retry } => {
-                centered(
-                    batch,
-                    &crate::lang::get_or("disconnect.lost", "Connection Lost"),
-                    half(h) - 40.0,
-                    rgba(170, 170, 170, 255),
-                );
-                for (i, line) in wrap(reason, 300.0, atlas).iter().enumerate() {
+                let lines = wrap(reason, 300.0, atlas);
+                let title_str = crate::lang::get_or("disconnect.lost", "Connection Lost");
+                let top = half(h) - 40.0;
+                let btn_bottom = half(h) + 52.0;
+                crate::ui::shulkds_dialog_panel(batch, atlas, w, h, None, top, btn_bottom, 344.0);
+                centered(batch, &title_str, top, rgba(170, 170, 170, 255));
+                for (i, line) in lines.iter().enumerate() {
                     centered(batch, line, half(h) - 16.0 + i as f32 * 9.0, u32::MAX);
                 }
                 if let Some(r) = retry {
@@ -1924,7 +2032,7 @@ impl Screen {
     /// Escape: back to the list, or out of it (true).
     pub fn escape(&mut self, saves: &Path) -> bool {
         match self {
-            Self::List { .. } => true,
+            Self::List { .. } | Self::Friend { .. } => true,
             // ConfirmScreen.keyPressed: Escape answers no.
             Self::ConfirmDelete { list, .. } => {
                 let list = std::mem::replace(
@@ -1985,7 +2093,10 @@ impl Screen {
                     name: s.name.clone(),
                     address: s.ip.clone(),
                     motd: if msg.is_empty() {
-                        crate::lang::get_or("multiplayer.status.cannot_connect", "Can't connect to server")
+                        crate::lang::get_or(
+                            "multiplayer.status.cannot_connect",
+                            "Can't connect to server",
+                        )
                     } else {
                         msg.clone()
                     },
@@ -2788,5 +2899,16 @@ mod tests {
         screen.click(Some(42), 0.0, 0.0, size, &saves);
         assert_eq!(cycle(&screen).unwrap().3, "Server Resource Packs: Prompt");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escape_from_friend_exits_to_main_menu() {
+        let mut screen = Screen::Friend {
+            code: String::new(),
+            relay: String::new(),
+            focus: 0,
+        };
+        assert!(screen.escape(Path::new(".")));
+        assert!(matches!(screen, Screen::Friend { .. }));
     }
 }

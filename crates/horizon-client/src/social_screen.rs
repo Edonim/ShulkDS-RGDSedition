@@ -229,16 +229,56 @@ pub fn draw(
     batch.text_styled(atlas, &title, ((w - tw) / 2.0).floor(), 15.0, WHITE, true);
     // `extractBackground`: the panel and the search icon.
     let mx = margin_x(w) + 3.0;
-    ui::blit_sprite(
-        batch,
-        atlas,
-        "gui/sprites/social_interactions/background",
-        mx,
-        64.0,
-        236.0,
-        window_height(h) + 16.0,
-        WHITE,
-    );
+    let panel_h = window_height(h) + 16.0;
+    if crate::hud::shulkds_ui_active() && atlas.sprites.contains_key("legacy/tiles/panel") {
+        ui::nine_slice_scaled(
+            batch,
+            atlas,
+            "legacy/tiles/panel",
+            24,
+            24,
+            [8; 4],
+            mx - 6.0,
+            58.0,
+            248.0,
+            panel_h + 12.0,
+            WHITE,
+        );
+        if atlas.sprites.contains_key("legacy/tiles/panel_recess") {
+            ui::nine_slice_scaled(
+                batch,
+                atlas,
+                "legacy/tiles/panel_recess",
+                24,
+                24,
+                [8; 4],
+                mx,
+                64.0,
+                236.0,
+                panel_h,
+                WHITE,
+            );
+        }
+        batch.fill(
+            atlas,
+            mx + 4.0,
+            68.0,
+            228.0,
+            panel_h - 8.0,
+            u32::from_le_bytes([42, 42, 46, 255]),
+        );
+    } else {
+        ui::blit_sprite(
+            batch,
+            atlas,
+            "gui/sprites/social_interactions/background",
+            mx,
+            64.0,
+            236.0,
+            panel_h,
+            WHITE,
+        );
+    }
     batch.sprite_scaled(
         atlas,
         "gui/sprites/icon/search",

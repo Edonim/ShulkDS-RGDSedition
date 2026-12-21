@@ -26,8 +26,10 @@ const SHULKDS_PANORAMA: [&[u8]; 6] = [
 #[derive(Debug)]
 pub struct Faces {
     pub size: u32,
-    /// The faces' PNG files in cube order; none for a one-colour cube.
+    /// The faces' PNG files in cube order; none for a one-colour cube or strip JPEG.
     files: Vec<Vec<u8>>,
+    /// Optional embedded 6-face horizontal cube-strip JPEG bytes (ShulkDS panoramas).
+    strip_jpeg: Option<&'static [u8]>,
     /// The texel of a one-colour cube.
     colour: [u8; 4],
     /// The texels decoded while loading, which the first cube takes.
@@ -54,12 +56,64 @@ impl Faces {
     /// Loads a custom resource-pack panorama from `root` when present,
     /// otherwise uses ShulkDS's bundled End panorama.
     pub fn load_shulkds(root: &Path, defaults: &Path) -> Self {
-        if root != defaults
-            && let Ok(custom) = Self::try_load(root, root)
-        {
-            return custom;
+        Self::load_shulkds_choice(crate::extras::ShulkdsPanorama::Vanilla, root, defaults)
+    }
+
+    /// Loads the selected ShulkDS title panorama, with custom resource packs taking priority over
+    /// the default ShulkDS End panorama.
+    pub fn load_shulkds_choice(
+        choice: crate::extras::ShulkdsPanorama,
+        root: &Path,
+        defaults: &Path,
+    ) -> Self {
+        use crate::extras::ShulkdsPanorama::*;
+        if choice == Vanilla {
+            return Self::load(root, defaults);
         }
-        Self::shulkds_end()
+        if choice == ShulkdsEnd {
+            if root != defaults
+                && let Ok(custom) = Self::try_load(root, root)
+            {
+                return custom;
+            }
+            return Self::shulkds_end();
+        }
+        let bytes: &'static [u8] = match choice {
+            Aquatic => include_bytes!("../../assets/shulkds/panoramas/aquatic.jpg"),
+            Village => include_bytes!("../../assets/shulkds/panoramas/village.jpg"),
+            BuzzyBees => include_bytes!("../../assets/shulkds/panoramas/buzzy_bees.jpg"),
+            Nether => include_bytes!("../../assets/shulkds/panoramas/nether.jpg"),
+            CavesCliffs1 => include_bytes!("../../assets/shulkds/panoramas/caves_cliffs_1.jpg"),
+            CavesCliffs2 => include_bytes!("../../assets/shulkds/panoramas/caves_cliffs_2.jpg"),
+            Classic => include_bytes!("../../assets/shulkds/panoramas/classic.jpg"),
+            ConsoleTu1 => include_bytes!("../../assets/shulkds/panoramas/console_tu1.jpg"),
+            ConsoleTu5 => include_bytes!("../../assets/shulkds/panoramas/console_tu5.jpg"),
+            ConsoleTu12 => include_bytes!("../../assets/shulkds/panoramas/console_tu12.jpg"),
+            ConsoleTu19 => include_bytes!("../../assets/shulkds/panoramas/console_tu19.jpg"),
+            ConsoleTu31 => include_bytes!("../../assets/shulkds/panoramas/console_tu31.jpg"),
+            ConsoleTu46 => include_bytes!("../../assets/shulkds/panoramas/console_tu46.jpg"),
+            ConsoleTu69 => include_bytes!("../../assets/shulkds/panoramas/console_tu69.jpg"),
+            TheWild => include_bytes!("../../assets/shulkds/panoramas/the_wild.jpg"),
+            TrailsTales => include_bytes!("../../assets/shulkds/panoramas/trails_tales.jpg"),
+            TrickyTrials => include_bytes!("../../assets/shulkds/panoramas/tricky_trials.jpg"),
+            ShulkdsEnd | Vanilla => unreachable!(),
+        };
+        match decode_strip_jpeg(bytes) {
+            Ok((size, texels)) => Self {
+                size,
+                files: Vec::new(),
+                strip_jpeg: Some(bytes),
+                colour: [0; 4],
+                decoded: Mutex::new(Some(texels)),
+            },
+            Err(error) => {
+                log::warn!(
+                    "Horizon: ShulkDS panorama '{}' failed ({error})",
+                    choice.name()
+                );
+                Self::shulkds_end()
+            }
+        }
     }
 
     /// ShulkDS's bundled End panorama.
@@ -72,6 +126,7 @@ impl Faces {
             Ok((size, texels)) => Self {
                 size,
                 files,
+                strip_jpeg: None,
                 colour: [0; 4],
                 decoded: Mutex::new(Some(texels)),
             },
@@ -87,6 +142,7 @@ impl Faces {
         Self {
             size: 1,
             files: Vec::new(),
+            strip_jpeg: None,
             colour,
             decoded: Mutex::new(None),
         }
@@ -116,6 +172,7 @@ impl Faces {
         Ok(Self {
             size,
             files,
+            strip_jpeg: None,
             colour: [0; 4],
             decoded: Mutex::new(Some(texels)),
         })
@@ -123,7 +180,7 @@ impl Faces {
 
     /// The cube's texels, layer after layer.
     pub fn texels(&self) -> Vec<u8> {
-        if self.files.is_empty() {
+        if self.files.is_empty() && self.strip_jpeg.is_none() {
             return self.colour.repeat(6);
         }
         let loaded = self
@@ -131,10 +188,55 @@ impl Faces {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        loaded
-            .or_else(|| decode_faces(&self.files).ok().map(|(_, texels)| texels))
+        if let Some(texels) = loaded {
+            return texels;
+        }
+        if let Some(bytes) = self.strip_jpeg {
+            return decode_strip_jpeg(bytes)
+                .ok()
+                .map(|(_, texels)| texels)
+                .unwrap_or_else(|| vec![0; (self.size * self.size * 4 * 6) as usize]);
+        }
+        decode_faces(&self.files)
+            .ok()
+            .map(|(_, texels)| texels)
             .unwrap_or_else(|| vec![0; (self.size * self.size * 4 * 6) as usize])
     }
+}
+
+/// Decodes a 6-face horizontal cube-strip JPEG (`6*S x S`, ordered `[0,1,2,3,4,5]`)
+/// into cube-ordered RGBA layers with vertical flip matching `CubeMapTexture`.
+fn decode_strip_jpeg(bytes: &[u8]) -> Result<(u32, Vec<u8>)> {
+    let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+    let rgb = decoder
+        .decode()
+        .map_err(|e| format!("jpeg decode failed: {e}"))?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| "missing jpeg info".to_string())?;
+    let w = info.width as usize;
+    let h = info.height as usize;
+    if h == 0 || w != h * 6 {
+        return Err(format!("expected 6*S x S panorama strip, got {w}x{h}").into());
+    }
+    let ch = info.components as usize;
+    let mut texels = Vec::with_capacity(h * h * 4 * 6);
+    for &face in &FACE_ORDER {
+        let x0 = face as usize * h;
+        for row in (0..h).rev() {
+            let row_start = (row * w + x0) * ch;
+            for col in 0..h {
+                let p = row_start + col * ch;
+                if ch >= 3 {
+                    texels.extend_from_slice(&[rgb[p], rgb[p + 1], rgb[p + 2], 255]);
+                } else {
+                    let v = rgb[p];
+                    texels.extend_from_slice(&[v, v, v, 255]);
+                }
+            }
+        }
+    }
+    Ok((h as u32, texels))
 }
 
 /// The faces' files decoded, side by side, into one array of six layers of
@@ -422,6 +524,12 @@ impl Panorama {
     /// Give the cube's video memory back: no frame draws it until the title
     /// screen shows again.
     pub(super) fn release(&mut self) {
+        self.cube = None;
+    }
+
+    /// Replace the panorama faces so the next title-screen frame uploads the new cube.
+    pub(super) fn set_faces(&mut self, faces: Arc<Faces>) {
+        self.faces = faces;
         self.cube = None;
     }
 

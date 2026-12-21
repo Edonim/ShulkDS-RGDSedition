@@ -871,7 +871,8 @@ impl Loading {
                 | Event::ExportRepro
                 | Event::ListMusicTracks
                 | Event::PlayMusicTrack(..)
-                | Event::CheckUpdates => {}
+                | Event::CheckUpdates
+                | Event::OpenFriends => {}
             }
         }
     }
@@ -1463,11 +1464,14 @@ impl Loading {
                 ));
         }
         self.menu_button_image();
-        let logs = horizon_client::logging::recent_lines();
         let Some(gui) = &self.gui else {
-            // The pack's screens do not exist yet: the boot screen holds the
-            // window, the wordmark and the console's lines while they load.
-            horizon_client::ui_theme::draw_boot(&self.boot, batch, &logs);
+            // Show the ShulkDS loading screen immediately from the very first frame.
+            horizon_client::level_loading::draw_shulkds_loading_overlay(
+                batch,
+                &self.boot,
+                &self.progress.line(),
+                self.progress.fraction(),
+            );
             return;
         };
         let rest_progress = match &self.loaded {
@@ -1478,15 +1482,20 @@ impl Loading {
                 .map(|l| (l.progress.line(), l.progress.fraction())),
             _ => None,
         };
-        // A content build or background world-resource load holds the menu too:
-        // its line says what the wait is for.
-        if self.menu.pending.is_some() || self.progress.noted().is_some() || rest_progress.is_some()
+        // Keep the ShulkDS loading screen up through resource load AND handoff
+        // so the main menu never flashes before App::Game fades both screens in.
+        if self.menu.pending.is_some()
+            || self.progress.noted().is_some()
+            || rest_progress.is_some()
+            || (!self.menu.options_open && self.menu.win.is_none())
         {
             let (line, fraction) = if self.menu.pending.is_some() || self.progress.noted().is_some()
             {
                 (self.progress.line(), self.progress.fraction())
+            } else if let Some(rest) = rest_progress {
+                rest
             } else {
-                rest_progress.unwrap_or_default()
+                ("Preparing renderer".to_owned(), 0.95)
             };
             horizon_client::level_loading::draw_shulkds_loading_overlay(
                 batch, &gui.atlas, &line, fraction,

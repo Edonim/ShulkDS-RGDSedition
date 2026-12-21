@@ -1316,6 +1316,7 @@ impl Game<'_> {
         self.clear_narrator();
         // A world is leaving either way: its icon attempt goes with it.
         self.world_icon = None;
+        self.world_preview_path = None;
         // Minecraft.disconnect: the client level goes.
         if let Some(old) = self.remote.as_mut().and_then(|r| r.heard_level.take()) {
             self.native_client_level_unload(&old);
@@ -10421,12 +10422,23 @@ impl Game<'_> {
             && let Some(message) = &r.death_message
         {
             // DeathScreen draws the styled cause component.
+            // Match draw_death_screen()'s legacy title_y + 24.0 offset in ShulkDS mode (SDS-029).
+            let cause_y = if self.use_legacy_gui() {
+                let h = batch.height;
+                let title_y = (h / 4.0 + 10.0)
+                    .floor()
+                    .min((h / 2.0 - 32.0).floor())
+                    .max(15.0);
+                title_y + 24.0
+            } else {
+                85.0
+            };
             let tw = atlas.font.width_text(message);
             batch.text_styled(
                 atlas,
                 message,
                 ((w - tw) / 2.0).floor(),
-                85.0,
+                cause_y,
                 u32::MAX,
                 true,
             );

@@ -928,23 +928,29 @@ impl Game<'_> {
         let ty = oy + 72.0;
         let tw = 324.0;
         // Sunken 5px LCE scrollbar groove (`#373737` top/left shadow, `#8B8B8B` track, `#FFFFFF` bottom/right).
-        batch.fill(atlas, tx, ty, tw, 5.0, rgba(55, 55, 55, 255));
-        batch.fill(
-            atlas,
-            tx + 1.0,
-            ty + 1.0,
-            tw - 1.0,
-            4.0,
-            rgba(255, 255, 255, 255),
-        );
-        batch.fill(
-            atlas,
-            tx + 1.0,
-            ty + 1.0,
-            tw - 2.0,
-            3.0,
-            rgba(139, 139, 139, 255),
-        );
+        let (groove_dark, groove_light, groove_track, thumb_hi, thumb_mid, thumb_lo) =
+            if horizon_client::hud::shulkds_dark_mode() {
+                (
+                    rgba(24, 25, 28, 255),
+                    rgba(94, 96, 104, 255),
+                    rgba(48, 49, 53, 255),
+                    rgba(116, 120, 130, 255),
+                    rgba(78, 81, 88, 255),
+                    rgba(38, 40, 44, 255),
+                )
+            } else {
+                (
+                    rgba(55, 55, 55, 255),
+                    rgba(255, 255, 255, 255),
+                    rgba(139, 139, 139, 255),
+                    rgba(245, 245, 245, 255),
+                    rgba(198, 198, 198, 255),
+                    rgba(85, 85, 85, 255),
+                )
+            };
+        batch.fill(atlas, tx, ty, tw, 5.0, groove_dark);
+        batch.fill(atlas, tx + 1.0, ty + 1.0, tw - 1.0, 4.0, groove_light);
+        batch.fill(atlas, tx + 1.0, ty + 1.0, tw - 2.0, 3.0, groove_track);
         let inner_w = tw - 2.0;
         let thumb_w = ((12.0 / total as f32) * inner_w)
             .round()
@@ -952,30 +958,9 @@ impl Game<'_> {
         let max_off = (total - 12) as f32;
         let thumb_x =
             tx + 1.0 + ((offset.min(total - 12) as f32 / max_off) * (inner_w - thumb_w)).round();
-        batch.fill(
-            atlas,
-            thumb_x,
-            ty + 1.0,
-            thumb_w,
-            1.0,
-            rgba(245, 245, 245, 255),
-        );
-        batch.fill(
-            atlas,
-            thumb_x,
-            ty + 2.0,
-            thumb_w,
-            1.0,
-            rgba(198, 198, 198, 255),
-        );
-        batch.fill(
-            atlas,
-            thumb_x,
-            ty + 3.0,
-            thumb_w,
-            1.0,
-            rgba(85, 85, 85, 255),
-        );
+        batch.fill(atlas, thumb_x, ty + 1.0, thumb_w, 1.0, thumb_hi);
+        batch.fill(atlas, thumb_x, ty + 2.0, thumb_w, 1.0, thumb_mid);
+        batch.fill(atlas, thumb_x, ty + 3.0, thumb_w, 1.0, thumb_lo);
     }
 
     fn draw_legacy_strip_chevrons(

@@ -745,16 +745,22 @@ impl Game<'_> {
         );
         let p = Popup::lock_question(&atlas.font, o.difficulty, (w, h));
         let (fx, fy, fw, fh) = p.frame;
-        ui::nine_slice(
-            batch,
-            atlas,
-            "gui/sprites/popup/background",
-            fx,
-            fy,
-            fw,
-            fh,
-            u32::MAX,
-        );
+        if horizon_client::hud::shulkds_ui_active()
+            && atlas.sprites.contains_key("legacy/tiles/panel")
+        {
+            ui::shulkds_dialog_panel(batch, atlas, w, h, None, fy + 8.0, fy + fh - 8.0, fw + 8.0);
+        } else {
+            ui::nine_slice(
+                batch,
+                atlas,
+                "gui/sprites/popup/background",
+                fx,
+                fy,
+                fw,
+                fh,
+                u32::MAX,
+            );
+        }
         for (line, x, y) in &p.lines {
             batch.text_styled(atlas, line, *x, *y, u32::MAX, true);
         }
@@ -785,18 +791,83 @@ impl Game<'_> {
         });
         let atlas = &self.gui.atlas;
         let (w, h) = (batch.width, batch.height);
-        ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
-        let title = Text::translate("restrictions_screen.title", &[]);
-        let tw = atlas.font.width_text(&title);
-        batch.text_styled(
-            atlas,
-            &title,
-            ((w - tw) / 2.0).floor(),
-            12.0,
-            u32::MAX,
-            true,
-        );
+        let legacy = self.use_legacy_gui() && atlas.sprites.contains_key("legacy/tiles/panel");
+        let dark = horizon_client::hud::shulkds_dark_mode();
         let r = Restrictions::new(&atlas.font, self.settings.chat_visibility, (w, h));
+        if legacy {
+            let card_w = (RESTRICTION_WIDTH + 40.0).min(w - 16.0).floor();
+            let card_x = ((w - card_w) * 0.5).floor();
+            let card_y = 4.0;
+            let card_h = (h - 8.0).max(120.0).floor();
+            batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 128));
+            ui::nine_slice_scaled(
+                batch,
+                atlas,
+                "legacy/tiles/panel",
+                24,
+                24,
+                [8; 4],
+                card_x,
+                card_y,
+                card_w,
+                card_h,
+                u32::MAX,
+            );
+            let title = Text::translate("restrictions_screen.title", &[]);
+            let title_str = title.plain();
+            let tw = HudBatch::text_width(atlas, &title_str);
+            let title_col = if dark {
+                rgba(230, 232, 238, 255)
+            } else {
+                rgba(54, 54, 58, 255)
+            };
+            batch.text(
+                atlas,
+                &title_str,
+                (card_x + (card_w - tw) * 0.5).floor(),
+                card_y + 7.0,
+                title_col,
+                false,
+            );
+            let rx = card_x + 8.0;
+            let rw = card_w - 16.0;
+            let ry = (r.area.0 - 4.0).max(card_y + 22.0);
+            let rh = ((r.area.1 + 4.0) - ry).max(40.0);
+            if atlas.sprites.contains_key("legacy/tiles/panel_recess") {
+                ui::nine_slice_scaled(
+                    batch,
+                    atlas,
+                    "legacy/tiles/panel_recess",
+                    24,
+                    24,
+                    [8; 4],
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    u32::MAX,
+                );
+            }
+            let (wx, wy, ww, wh) = (rx + 4.0, ry + 4.0, rw - 8.0, rh - 8.0);
+            let border = rgba(22, 22, 24, 255);
+            batch.fill(atlas, wx, wy, ww, wh, rgba(42, 42, 46, 255));
+            batch.fill(atlas, wx, wy, ww, 1.0, border);
+            batch.fill(atlas, wx, wy + wh - 1.0, ww, 1.0, border);
+            batch.fill(atlas, wx, wy, 1.0, wh, border);
+            batch.fill(atlas, wx + ww - 1.0, wy, 1.0, wh, border);
+        } else {
+            ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
+            let title = Text::translate("restrictions_screen.title", &[]);
+            let tw = atlas.font.width_text(&title);
+            batch.text_styled(
+                atlas,
+                &title,
+                ((w - tw) / 2.0).floor(),
+                12.0,
+                u32::MAX,
+                true,
+            );
+        }
         let first = batch.vertices.len();
         for (line, x, y) in &r.lines {
             batch.text_styled(atlas, line, *x, *y, u32::MAX, true);
@@ -826,21 +897,86 @@ impl Game<'_> {
         });
         let atlas = &self.gui.atlas;
         let (w, h) = (batch.width, batch.height);
+        let legacy = self.use_legacy_gui() && atlas.sprites.contains_key("legacy/tiles/panel");
+        let dark = horizon_client::hud::shulkds_dark_mode();
         o.scroll = o.scroll.clamp(0.0, o.scroll_limit(h));
-        // extractMenuBackground: the in-world background, the list
-        // background under the content, then the separators over it.
-        ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
-        ui::list_background(batch, atlas, HEADER, h - FOOTER, true);
-        let title = Text::translate("options.worldOptions.title", &[]);
-        let tw = atlas.font.width_text(&title);
-        batch.text_styled(
-            atlas,
-            &title,
-            ((w - tw) / 2.0).floor(),
-            12.0,
-            u32::MAX,
-            true,
-        );
+        if legacy {
+            let card_w = 348.0f32.min(w - 16.0).floor();
+            let card_x = ((w - card_w) * 0.5).floor();
+            let card_y = 4.0;
+            let card_h = (h - 8.0).max(140.0).floor();
+            batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 128));
+            ui::nine_slice_scaled(
+                batch,
+                atlas,
+                "legacy/tiles/panel",
+                24,
+                24,
+                [8; 4],
+                card_x,
+                card_y,
+                card_w,
+                card_h,
+                u32::MAX,
+            );
+            let title = Text::translate("options.worldOptions.title", &[]);
+            let title_str = title.plain();
+            let tw = HudBatch::text_width(atlas, &title_str);
+            let title_col = if dark {
+                rgba(230, 232, 238, 255)
+            } else {
+                rgba(54, 54, 58, 255)
+            };
+            batch.text(
+                atlas,
+                &title_str,
+                (card_x + (card_w - tw) * 0.5).floor(),
+                card_y + 7.0,
+                title_col,
+                false,
+            );
+            let rx = card_x + 8.0;
+            let rw = card_w - 16.0;
+            let ry = HEADER - 5.0;
+            let rh = (h - FOOTER + 3.0 - ry).max(48.0);
+            if atlas.sprites.contains_key("legacy/tiles/panel_recess") {
+                ui::nine_slice_scaled(
+                    batch,
+                    atlas,
+                    "legacy/tiles/panel_recess",
+                    24,
+                    24,
+                    [8; 4],
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    u32::MAX,
+                );
+            }
+            let (wx, wy, ww, wh) = (rx + 4.0, ry + 4.0, rw - 8.0, rh - 8.0);
+            let border = rgba(22, 22, 24, 255);
+            batch.fill(atlas, wx, wy, ww, wh, rgba(42, 42, 46, 255));
+            batch.fill(atlas, wx, wy, ww, 1.0, border);
+            batch.fill(atlas, wx, wy + wh - 1.0, ww, 1.0, border);
+            batch.fill(atlas, wx, wy, 1.0, wh, border);
+            batch.fill(atlas, wx + ww - 1.0, wy, 1.0, wh, border);
+        } else {
+            // extractMenuBackground: the in-world background, the list
+            // background under the content, then the separators over it.
+            ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
+            ui::list_background(batch, atlas, HEADER, h - FOOTER, true);
+            let title = Text::translate("options.worldOptions.title", &[]);
+            let tw = atlas.font.width_text(&title);
+            batch.text_styled(
+                atlas,
+                &title,
+                ((w - tw) / 2.0).floor(),
+                12.0,
+                u32::MAX,
+                true,
+            );
+        }
         let top = o.top();
         let first = batch.vertices.len();
         let x = WorldOptions::left(w);
@@ -956,13 +1092,19 @@ impl Game<'_> {
         ui::scrollbar(
             batch,
             atlas,
-            (w / 2.0).floor() + 166.0,
+            if legacy {
+                (w / 2.0).floor() + 157.0
+            } else {
+                (w / 2.0).floor() + 166.0
+            },
             HEADER,
             h - FOOTER,
             o.content_height(),
             o.scroll.trunc(),
         );
-        ui::separators(batch, atlas, HEADER, h - FOOTER, true);
+        if !legacy {
+            ui::separators(batch, atlas, HEADER, h - FOOTER, true);
+        }
         for (b, bx, by, bw) in WorldOptions::footer(w, h) {
             let active = o.active(b);
             let is_focused = o.focused_button == Some(b);

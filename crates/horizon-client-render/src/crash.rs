@@ -478,10 +478,15 @@ pub fn stack_lines(backtrace: &str, from_panic: bool) -> String {
     // The workspace as it was on the machine that built this binary (it need not exist here).
     // A report names workspace files the same way on every host, whatever
     // separator the build machine used.
-    let manifest = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
-    let root = manifest
+    // On Android, `--remap-path-prefix` already rewrites workspace paths to `./`, so avoid
+    // embedding the build host's `CARGO_MANIFEST_DIR` path inside the shipped binary.
+    #[cfg(target_os = "android")]
+    let root_owned = "./".to_owned();
+    #[cfg(not(target_os = "android"))]
+    let root_owned = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
+    let root = root_owned
         .strip_suffix("crates/horizon-client-render")
-        .unwrap_or(&manifest);
+        .unwrap_or(&root_owned);
     let mut frames: Vec<(String, Option<String>)> = Vec::new();
     for line in backtrace.lines() {
         let line = line.trim();

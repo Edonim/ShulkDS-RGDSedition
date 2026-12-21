@@ -945,6 +945,18 @@ fn max_workers() -> u32 {
 
 impl Item {
     /// False for a setting whose system is not in Horizon yet (`Opt::available`).
+    pub fn shulkds_available(self) -> bool {
+        self.available()
+    }
+    pub fn shulkds_blocked(self, s: &Settings) -> Option<&'static str> {
+        self.blocked(s)
+    }
+    pub fn shulkds_caption(self, s: &Settings) -> String {
+        let plain = self.label(s).plain();
+        plain
+            .split_once(": ")
+            .map_or(plain.clone(), |(k, _)| k.to_owned())
+    }
     fn available(self) -> bool {
         !matches!(self, Item::Vanilla(o) if !o.available())
     }
@@ -1344,6 +1356,63 @@ impl GraphicsUi {
             page,
             ..Self::default()
         };
+    }
+    /// Current graphics sub-page.
+    pub fn page(&self) -> Page {
+        self.page
+    }
+    /// Switch active graphics sub-page without resetting the snapshot.
+    pub fn set_page(&mut self, page: Page) {
+        self.page = page;
+        self.picked = Some(page);
+        self.scroll.amount = 0.0;
+    }
+    pub fn shulkds_has_page(&self, s: &Settings, page: Page) -> bool {
+        let (lines, _) = self.lines(s);
+        self.query().is_empty()
+            || lines.iter().any(|l| l.page == page)
+            || rows().iter().any(|(p, g)| *p == page && !g.is_empty())
+    }
+    pub fn shulkds_can_undo(&self) -> bool {
+        self.changed && self.before.is_some()
+    }
+    pub fn shulkds_undo(&mut self, s: &mut Settings) -> Vec<Action> {
+        if !self.shulkds_can_undo() {
+            return Vec::new();
+        }
+        self.undo(s);
+        vec![Action::ButtonClick, Action::Changed]
+    }
+    pub fn shulkds_activate_item(
+        &mut self,
+        s: &mut Settings,
+        item: Item,
+        back: bool,
+        framebuffer: [i32; 2],
+    ) -> Vec<Action> {
+        if item.blocked(s).is_some() {
+            return Vec::new();
+        }
+        self.focus = Some(Target::Item(item));
+        if item.slider(s).is_some() {
+            item.step_slider(s, !back, 100.0);
+            let actions = vec![Action::SliderDrag, Action::Changed];
+            self.mark(&actions);
+            return actions;
+        }
+        let actions = self.activate(s, item, back, framebuffer, None);
+        self.mark(&actions);
+        actions
+    }
+    pub fn shulkds_set_slider(&mut self, s: &mut Settings, item: Item, pos: f32) -> Vec<Action> {
+        if item.blocked(s).is_some() {
+            return Vec::new();
+        }
+        self.focus = Some(Target::Item(item));
+        item.set_slider(s, pos.clamp(0.0, 1.0));
+        let actions = vec![Action::SliderDrag, Action::Changed];
+        self.mark(&actions);
+        actions
     }
     fn query(&self) -> String {
         self.search.value.trim().to_lowercase()
@@ -3247,7 +3316,9 @@ mod tests {
         let missed: Vec<_> = missed
             .into_iter()
             .filter(|m| !m.starts_with(|c: char| c.is_ascii_digit()) && !m.starts_with("Auto ("))
-            .filter(|m| !["An", "Aus", "FSR 3.1", "key.keyboard.unknown"].contains(&m.as_str()))
+            .filter(|m| {
+                !["An", "Aus", "FSR 1.0", "FSR 3.1", "key.keyboard.unknown"].contains(&m.as_str())
+            })
             .collect();
         assert_eq!(missed, Vec::<String>::new());
     }

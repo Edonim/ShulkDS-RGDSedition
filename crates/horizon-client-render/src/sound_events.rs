@@ -345,6 +345,17 @@ impl SoundRegistry {
     pub fn contains(&self, event: &str) -> bool {
         self.events.contains_key(event)
     }
+    /// Sets the weight of every direct sound entry in `event` to `1` so all
+    /// tracks in the pool have equal probability.
+    pub fn equalize_weights(&mut self, event: &str) {
+        if let Some(entry) = self.events.get_mut(event) {
+            for sound in &mut entry.sounds {
+                if !sound.event {
+                    sound.weight = 1;
+                }
+            }
+        }
+    }
     /// Every registered event id.
     pub fn names(&self) -> impl Iterator<Item = &String> {
         self.events.keys()
@@ -568,5 +579,23 @@ mod tests {
                 .unwrap(),
             Sound::empty()
         );
+    }
+
+    #[test]
+    fn equalize_weights_gives_all_direct_entries_weight_one() {
+        let mut r = SoundRegistry::default();
+        r.add_file(
+            "minecraft",
+            br#"{"music.menu": {"sounds": [
+                {"name": "music/game/ebb", "weight": 2, "stream": true},
+                {"name": "music/menu/beginning_2", "weight": 1, "stream": true}
+            ]}}"#,
+            &|_, _| true,
+        );
+        assert_eq!(r.weight("minecraft:music.menu"), 3);
+        r.equalize_weights("minecraft:music.menu");
+        assert_eq!(r.weight("minecraft:music.menu"), 2);
+        let sounds = &r.get("minecraft:music.menu").unwrap().sounds;
+        assert!(sounds.iter().all(|s| s.weight == 1));
     }
 }

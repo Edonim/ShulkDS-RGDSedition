@@ -421,8 +421,18 @@ fn join_friend(code: &str, lang: &Language, send: &Sender<Event>) -> Result<(Str
         guest::{self, GuestConfig},
     };
     status(send, &tr(lang, "horizon.multiplayer.finding_friend"));
+    let resolved_code = if crate::short_codes::is_short_code(code) {
+        let Some(url) = crate::short_codes::service_url() else {
+            return Err(Reason::plain(
+                "Short invite code service is not configured (set shortCodeUrl in horizon.txt).",
+            ));
+        };
+        crate::short_codes::resolve(&url, code).map_err(Reason::plain)?
+    } else {
+        code.to_owned()
+    };
     let tunnel = guest::join(&GuestConfig {
-        code: code.to_owned(),
+        code: resolved_code,
         relay: friends_relay_setting(),
         protocol: PROTOCOL_VERSION,
         game: horizon_protocol::GAME_VERSION.to_owned(),

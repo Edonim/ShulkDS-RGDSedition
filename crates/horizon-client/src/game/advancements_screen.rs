@@ -104,10 +104,122 @@ struct Cache {
     kids: Vec<Vec<usize>>,
     /// Widget pixel position (`x * 28`, `y * 27`).
     pos: Vec<Option<(i32, i32)>>,
+    /// True when positions came from the server packet (`self.adv.tree`).
+    server: bool,
+}
+#[derive(Clone, Copy)]
+struct AdvLayout {
+    card_x: f32,
+    card_y: f32,
+    card_w: f32,
+    card_h: f32,
+    tab_x0: f32,
+    tab_y: f32,
+    tab_w: f32,
+    tab_h: f32,
+    recess_x: f32,
+    recess_y: f32,
+    recess_w: f32,
+    recess_h: f32,
+    ix: f32,
+    iy: f32,
+    inside_w: i32,
+    inside_h: i32,
+    done_x: f32,
+    done_y: f32,
+    done_w: f32,
+    done_h: f32,
+    legacy: bool,
+}
+impl AdvLayout {
+    fn for_size(w: f32, h: f32, legacy: bool) -> Self {
+        if !legacy {
+            let (left, top) = window(w, h);
+            return Self {
+                card_x: left,
+                card_y: top,
+                card_w: 252.0,
+                card_h: 140.0,
+                tab_x0: left,
+                tab_y: top,
+                tab_w: 28.0,
+                tab_h: 32.0,
+                recess_x: left + 9.0,
+                recess_y: top + 18.0,
+                recess_w: INSIDE_W as f32,
+                recess_h: INSIDE_H as f32,
+                ix: left + 9.0,
+                iy: top + 18.0,
+                inside_w: INSIDE_W,
+                inside_h: INSIDE_H,
+                done_x: (w / 2.0 - 100.0).floor(),
+                done_y: h - FOOTER + 6.0,
+                done_w: 200.0,
+                done_h: 20.0,
+                legacy: false,
+            };
+        }
+        let card_w = (w - 28.0).clamp(260.0, 380.0).floor();
+        let card_h = (h - 20.0).clamp(164.0, 244.0).floor();
+        let card_x = ((w - card_w) * 0.5).floor();
+        let card_y = ((h - card_h) * 0.5).floor();
+        let pad = 8.0;
+        let inner_x = card_x + pad;
+        let inner_w = card_w - pad * 2.0;
+        let tab_y = card_y + 20.0;
+        let tab_h = 20.0;
+        let recess_x = inner_x;
+        let recess_y = tab_y + tab_h + 4.0;
+        let recess_w = inner_w;
+        let done_w = 200.0f32.min(inner_w).floor();
+        let done_h = 20.0;
+        let done_x = (card_x + (card_w - done_w) * 0.5).floor();
+        let done_y = card_y + card_h - pad - done_h;
+        let recess_h = (done_y - 6.0 - recess_y).max(60.0).floor();
+        let ix = recess_x + 5.0;
+        let iy = recess_y + 5.0;
+        let inside_w = (recess_w - 10.0).max(80.0).floor() as i32;
+        let inside_h = (recess_h - 10.0).max(40.0).floor() as i32;
+        Self {
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            tab_x0: inner_x,
+            tab_y,
+            tab_w: 28.0,
+            tab_h,
+            recess_x,
+            recess_y,
+            recess_w,
+            recess_h,
+            ix,
+            iy,
+            inside_w,
+            inside_h,
+            done_x,
+            done_y,
+            done_w,
+            done_h,
+            legacy: true,
+        }
+    }
+    fn legacy_tab_rect(&self, n: usize, count: usize) -> (f32, f32, f32, f32) {
+        let count = count.max(1);
+        let gap = 3.0;
+        let avail = self.recess_w - gap * (count.saturating_sub(1) as f32);
+        let tw = (avail / count as f32).clamp(22.0, 48.0).floor();
+        let total = tw * count as f32 + gap * (count.saturating_sub(1) as f32);
+        let x0 = self.tab_x0 + ((self.recess_w - total) * 0.5).floor();
+        (x0 + (tw + gap) * n as f32, self.tab_y, tw, self.tab_h)
+    }
 }
 #[derive(Default)]
 pub(super) struct AdvUi {
     cache: Option<Cache>,
+    /// Local resources tree used in ShulkDS mode when the server has not yet
+    /// sent all vanilla root tabs (e.g. a fresh world with 0 earned advancements).
+    fallback_tree: Option<Arc<Tree>>,
     /// The selected tab's root advancement (kept between openings).
     tab: Option<usize>,
     /// Scroll of the selected tab; `None` until centred.
@@ -117,6 +229,9 @@ pub(super) struct AdvUi {
     /// The cursor at the last drag step while the left button is down.
     drag: Option<(f32, f32)>,
     scrolling: bool,
+    /// Console-style virtual cursor position inside the Advancements screen (GUI pixels).
+    pad_cursor: Option<(f32, f32)>,
+    last_mouse: (f32, f32),
     from_pause: bool,
     last_frame: Option<Instant>,
 }
@@ -152,33 +267,93 @@ impl Game<'_> {
             self.capture(true);
         }
     }
+    fn adv_layout(&self, w: f32, h: f32) -> AdvLayout {
+        let legacy =
+            self.use_legacy_gui() && self.gui.atlas.sprites.contains_key("legacy/tiles/panel");
+        AdvLayout::for_size(w, h, legacy)
+    }
+    fn adv_display_tree(&mut self) -> (Arc<Tree>, bool) {
+        let legacy = self.use_legacy_gui();
+        if !legacy {
+            return (self.adv.tree.clone(), self.adv.positions.is_some());
+        }
+        // Check if the active tree already has all 5 vanilla root tabs.
+        let server_roots = TAB_ORDER
+            .iter()
+            .filter(|id| self.adv.tree.by_id.contains_key(**id))
+            .count();
+        if server_roots >= TAB_ORDER.len() {
+            return (self.adv.tree.clone(), self.adv.positions.is_some());
+        }
+        let fallback = if let Some(t) = &self.adv_ui.fallback_tree {
+            t.clone()
+        } else {
+            let overlay = self.pack_files();
+            let t = Tree::shared(&self.options.resources.join("data"), &overlay);
+            self.adv_ui.fallback_tree = Some(t.clone());
+            t
+        };
+        if !fallback.list.is_empty() {
+            (fallback, false)
+        } else {
+            (self.adv.tree.clone(), self.adv.positions.is_some())
+        }
+    }
     fn adv_cache(&mut self) {
+        let (tree, server) = self.adv_display_tree();
         if self
             .adv_ui
             .cache
             .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(&c.tree, &self.adv.tree))
+            .is_some_and(|c| Arc::ptr_eq(&c.tree, &tree) && c.server == server)
         {
             return;
         }
-        let tree = self.adv.tree.clone();
         let kids = tree.children();
         // A server's advancements come placed (`DisplayInfo` x, y).
-        let pos = match &self.adv.positions {
-            Some(server) => server
-                .iter()
-                .map(|&(x, y)| Some(((x * 28.0).floor() as i32, (y * 27.0).floor() as i32)))
-                .collect(),
-            None => tree
-                .layout()
+        let pos = if server {
+            self.adv
+                .positions
+                .as_ref()
+                .map(|p| {
+                    p.iter()
+                        .map(|&(x, y)| Some(((x * 28.0).floor() as i32, (y * 27.0).floor() as i32)))
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    tree.layout()
+                        .into_iter()
+                        .map(|p| p.map(|(x, y)| (x * 28, (y * 27.0).floor() as i32)))
+                        .collect()
+                })
+        } else {
+            tree.layout()
                 .into_iter()
                 .map(|p| p.map(|(x, y)| (x * 28, (y * 27.0).floor() as i32)))
-                .collect(),
+                .collect()
         };
-        self.adv_ui.cache = Some(Cache { tree, kids, pos });
+        self.adv_ui.cache = Some(Cache {
+            tree,
+            kids,
+            pos,
+            server,
+        });
     }
     fn adv_done(&self, i: usize) -> bool {
-        self.adv.progress.done(&self.adv.tree.list[i])
+        let tree = self
+            .adv_ui
+            .cache
+            .as_ref()
+            .map_or(&self.adv.tree, |c| &c.tree);
+        tree.list
+            .get(i)
+            .is_some_and(|a| self.adv.progress.done(a))
+    }
+    fn adv_active_tree(&self) -> Arc<Tree> {
+        self.adv_ui
+            .cache
+            .as_ref()
+            .map_or_else(|| self.adv.tree.clone(), |c| c.tree.clone())
     }
     fn adv_view(&mut self) -> View {
         self.adv_cache();
@@ -191,9 +366,18 @@ impl Game<'_> {
             };
         };
         let tree = &c.tree;
-        // A server sends only what the player may see.
-        let visible = if self.adv.positions.is_some() {
+        let legacy = self.use_legacy_gui();
+        // A server sends only what the player may see; in ShulkDS mode show
+        // all non-hidden advancements so every tab is browsable from day one.
+        let visible = if c.server {
             vec![true; tree.list.len()]
+        } else if legacy {
+            (0..tree.list.len())
+                .map(|i| {
+                    let a = &tree.list[i];
+                    a.display.as_ref().is_some_and(|d| !d.hidden || self.adv.progress.done(a))
+                })
+                .collect()
         } else {
             tree.visible(&c.kids, |i| self.adv.progress.done(&tree.list[i]))
         };
@@ -255,22 +439,25 @@ impl Game<'_> {
             bounds,
         }
     }
-    fn adv_scroll_by(&mut self, view: &View, dx: f64, dy: f64) {
+    fn adv_scroll_by(&mut self, view: &View, lay: AdvLayout, dx: f64, dy: f64) {
         let (min_x, min_y, max_x, max_y) = view.bounds;
         let Some((sx, sy)) = self.adv_ui.scroll.as_mut() else {
             return;
         };
-        if max_x - min_x > INSIDE_W {
-            *sx = (*sx + dx).clamp(f64::from(-(max_x - INSIDE_W)), 0.0);
+        if max_x - min_x > lay.inside_w {
+            *sx = (*sx + dx).clamp(f64::from(-(max_x - lay.inside_w)), 0.0);
         }
-        if max_y - min_y > INSIDE_H {
-            *sy = (*sy + dy).clamp(f64::from(-(max_y - INSIDE_H)), 0.0);
+        if max_y - min_y > lay.inside_h {
+            *sy = (*sy + dy).clamp(f64::from(-(max_y - lay.inside_h)), 0.0);
         }
     }
     /// `AdvancementWidget`'s title lines, description lines and width.
     fn adv_widget_text(&self, i: usize) -> (Vec<Text>, Vec<Text>, f32) {
         let font = &self.gui.atlas.font;
-        let a = &self.adv.tree.list[i];
+        let tree = self.adv_active_tree();
+        let Some(a) = tree.list.get(i) else {
+            return (Vec::new(), Vec::new(), 0.0);
+        };
         let Some(d) = &a.display else {
             return (Vec::new(), Vec::new(), 0.0);
         };
@@ -324,42 +511,161 @@ impl Game<'_> {
             )
         });
         let (w, h) = (batch.width, batch.height);
+        let lay = self.adv_layout(w, h);
+        let legacy = lay.legacy;
+        let dark = horizon_client::hud::shulkds_dark_mode();
+        let rgba = |r: u8, g: u8, b: u8, a: u8| u32::from_le_bytes([r, g, b, a]);
         let view = self.adv_view();
-        let (left, top) = window(w, h);
-        let (ix, iy) = (left + 9.0, top + 18.0);
-        // Centre a freshly opened tab.
+        let (ix, iy) = (lay.ix, lay.iy);
+        let (inside_w, inside_h) = (lay.inside_w as f32, lay.inside_h as f32);
+        // Keep bounds properly centered inside the viewport (even when narrower than inside_w/inside_h).
         if self.adv_ui.scroll.is_none() && !view.widgets.is_empty() {
             let (min_x, min_y, max_x, max_y) = view.bounds;
-            self.adv_ui.scroll = Some((
-                f64::from(117 - (max_x + min_x) / 2),
-                f64::from(56 - (max_y + min_y) / 2),
-            ));
+            let tree_w = max_x - min_x;
+            let tree_h = max_y - min_y;
+            let sx = if tree_w <= lay.inside_w {
+                f64::from((lay.inside_w - tree_w) / 2 - min_x)
+            } else {
+                f64::from(-(max_x + min_x) / 2 + lay.inside_w / 2)
+                    .clamp(f64::from(-(max_x - lay.inside_w)), 0.0)
+            };
+            let sy = if tree_h <= lay.inside_h {
+                f64::from((lay.inside_h - tree_h) / 2 - min_y)
+            } else {
+                f64::from(-(max_y + min_y) / 2 + lay.inside_h / 2)
+                    .clamp(f64::from(-(max_y - lay.inside_h)), 0.0)
+            };
+            self.adv_ui.scroll = Some((sx, sy));
         }
+        // Sync console virtual cursor when mouse moves; otherwise initialize near viewport center.
+        if self.cursor != self.adv_ui.last_mouse {
+            self.adv_ui.last_mouse = self.cursor;
+            if legacy {
+                self.adv_ui.pad_cursor = Some(self.cursor);
+            }
+        } else if legacy && self.adv_ui.pad_cursor.is_none() {
+            self.adv_ui.pad_cursor = Some((ix + inside_w * 0.5, iy + inside_h * 0.5));
+        }
+        let hover_cursor = if legacy {
+            self.adv_ui.pad_cursor.unwrap_or(self.cursor)
+        } else {
+            self.cursor
+        };
         let (sx, sy) = self.adv_ui.scroll.unwrap_or_default();
         let (sx, sy) = (sx.floor() as i32, sy.floor() as i32);
-        self.adv_tick_hover(&view, sx, sy, left, top);
+        self.adv_tick_hover(&view, lay, sx, sy, hover_cursor);
         let atlas = &self.gui.atlas;
-        ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
-        let title = Text::translate("gui.advancements", &[]);
-        let tw = atlas.font.width_text(&title);
-        batch.text_styled(
-            atlas,
-            &title,
-            ((w - tw) / 2.0).floor(),
-            12.0,
-            u32::MAX,
-            true,
-        );
-        // The inside.
-        let tree = self.adv.tree.clone();
+        let tree = self.adv_active_tree();
         let tab = self.adv_ui.tab;
+        if legacy {
+            batch.fill(atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 128));
+            ui::nine_slice_scaled(
+                batch,
+                atlas,
+                "legacy/tiles/panel",
+                24,
+                24,
+                [8; 4],
+                lay.card_x,
+                lay.card_y,
+                lay.card_w,
+                lay.card_h,
+                u32::MAX,
+            );
+            let title = tab.and_then(|t| tree.list[t].display.as_ref()).map_or_else(
+                || Text::translate("gui.advancements", &[]),
+                |d| text_of(&d.title),
+            );
+            let title_str = title.plain();
+            let tw = HudBatch::text_width(atlas, &title_str);
+            let title_col = if dark {
+                rgba(230, 232, 238, 255)
+            } else {
+                rgba(54, 54, 58, 255)
+            };
+            batch.text(
+                atlas,
+                &title_str,
+                (lay.card_x + (lay.card_w - tw) * 0.5).floor(),
+                lay.card_y + 7.0,
+                title_col,
+                false,
+            );
+            if atlas.sprites.contains_key("legacy/tiles/panel_recess") {
+                ui::nine_slice_scaled(
+                    batch,
+                    atlas,
+                    "legacy/tiles/panel_recess",
+                    24,
+                    24,
+                    [8; 4],
+                    lay.recess_x,
+                    lay.recess_y,
+                    lay.recess_w,
+                    lay.recess_h,
+                    u32::MAX,
+                );
+            }
+            // Recessed tab bar buttons with item icons.
+            if view.tabs.len() > 1 {
+                for (n, &t) in view.tabs.iter().enumerate() {
+                    let (tx, ty, tw, th) = lay.legacy_tab_rect(n, view.tabs.len());
+                    let selected = Some(t) == tab;
+                    let hover = ui::hovered(self.cursor, tx, ty, tw, th);
+                    ui::button(
+                        batch,
+                        &self.gui.atlas,
+                        tx,
+                        ty,
+                        tw,
+                        th,
+                        &Text::literal(""),
+                        true,
+                        selected || hover,
+                    );
+                    if selected {
+                        batch.fill(
+                            &self.gui.atlas,
+                            tx + 2.0,
+                            ty + th - 2.0,
+                            tw - 4.0,
+                            1.0,
+                            rgba(255, 255, 160, 255),
+                        );
+                    }
+                    if let Some(d) = &tree.list[t].display {
+                        let icon = ItemStack::new(&d.icon, 1);
+                        self.draw_item(
+                            batch,
+                            &icon,
+                            (tx + (tw - 16.0) * 0.5).floor(),
+                            (ty + (th - 16.0) * 0.5).floor(),
+                        );
+                    }
+                }
+            }
+        } else {
+            ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
+            let title = Text::translate("gui.advancements", &[]);
+            let tw = atlas.font.width_text(&title);
+            batch.text_styled(
+                atlas,
+                &title,
+                ((w - tw) / 2.0).floor(),
+                12.0,
+                u32::MAX,
+                true,
+            );
+        }
+        let atlas = &self.gui.atlas;
+        // The inside.
         match tab {
             None => {
-                batch.fill(atlas, ix, iy, 234.0, 113.0, 0xFF00_0000);
-                let mid = ix + 117.0;
+                batch.fill(atlas, ix, iy, inside_w, inside_h, 0xFF00_0000);
+                let mid = ix + inside_w * 0.5;
                 for (key, y) in [
-                    ("advancements.empty", iy + 56.0 - 4.0),
-                    ("advancements.sad_label", iy + 113.0 - 9.0),
+                    ("advancements.empty", iy + inside_h * 0.5 - 4.0),
+                    ("advancements.sad_label", iy + inside_h - 12.0),
                 ] {
                     let t = Text::translate(key, &[]);
                     let tw = atlas.font.width_text(&t);
@@ -375,8 +681,10 @@ impl Game<'_> {
                     .unwrap_or_default();
                 let bg = bg.strip_prefix("minecraft:").unwrap_or(&bg).to_owned();
                 let (l, t) = ((sx % 16) as f32, (sy % 16) as f32);
-                for x in -1..=15 {
-                    for y in -1..=8 {
+                let cols = (lay.inside_w / 16) + 2;
+                let rows = (lay.inside_h / 16) + 2;
+                for x in -1..=cols {
+                    for y in -1..=rows {
                         batch.sprite_scaled(
                             atlas,
                             &bg,
@@ -387,6 +695,9 @@ impl Game<'_> {
                             u32::MAX,
                         );
                     }
+                }
+                if legacy {
+                    batch.fill(atlas, ix, iy, inside_w, inside_h, rgba(0, 0, 0, 64));
                 }
                 let all = self
                     .adv_ui
@@ -463,68 +774,77 @@ impl Game<'_> {
                     let icon = ItemStack::new(&d.icon, 1);
                     self.draw_item(batch, &icon, x + 8.0, y + 5.0);
                 }
-                batch.clip_since(start, ix, iy, ix + 234.0, iy + 113.0);
+                batch.clip_since(start, ix, iy, ix + inside_w, iy + inside_h);
             }
         }
         // The window, tabs and title.
         let atlas = &self.gui.atlas;
-        batch.sprite_region(
-            atlas,
-            "gui/advancements/window",
-            [left, top, 252.0, 140.0],
-            256.0,
-            256.0,
-        );
-        if view.tabs.len() > 1 {
-            for (n, &t) in view.tabs.iter().enumerate() {
-                let Some((ty, i)) = tab_type(n) else { continue };
-                let (x, y) = tab_pos(ty, i);
-                let sprite = tab_sprite(ty, i, ty.3, Some(t) == tab);
-                batch.sprite_scaled(
-                    &self.gui.atlas,
-                    &sprite,
-                    left + x,
-                    top + y,
-                    ty.1,
-                    ty.2,
-                    u32::MAX,
-                );
-            }
-            for (n, &t) in view.tabs.iter().enumerate() {
-                let Some((ty, i)) = tab_type(n) else { continue };
-                let (x, y) = tab_pos(ty, i);
-                let (dx, dy) = icon_offset(ty.0);
-                if let Some(d) = &tree.list[t].display {
-                    let icon = ItemStack::new(&d.icon, 1);
-                    self.draw_item(batch, &icon, left + x + dx, top + y + dy);
+        if legacy {
+            let border = rgba(22, 22, 24, 255);
+            batch.fill(atlas, ix - 1.0, iy - 1.0, inside_w + 2.0, 1.0, border);
+            batch.fill(atlas, ix - 1.0, iy + inside_h, inside_w + 2.0, 1.0, border);
+            batch.fill(atlas, ix - 1.0, iy - 1.0, 1.0, inside_h + 2.0, border);
+            batch.fill(atlas, ix + inside_w, iy - 1.0, 1.0, inside_h + 2.0, border);
+        } else {
+            let (left, top) = (lay.card_x, lay.card_y);
+            batch.sprite_region(
+                atlas,
+                "gui/advancements/window",
+                [left, top, 252.0, 140.0],
+                256.0,
+                256.0,
+            );
+            if view.tabs.len() > 1 {
+                for (n, &t) in view.tabs.iter().enumerate() {
+                    let Some((ty, i)) = tab_type(n) else { continue };
+                    let (x, y) = tab_pos(ty, i);
+                    let sprite = tab_sprite(ty, i, ty.3, Some(t) == tab);
+                    batch.sprite_scaled(
+                        &self.gui.atlas,
+                        &sprite,
+                        left + x,
+                        top + y,
+                        ty.1,
+                        ty.2,
+                        u32::MAX,
+                    );
+                }
+                for (n, &t) in view.tabs.iter().enumerate() {
+                    let Some((ty, i)) = tab_type(n) else { continue };
+                    let (x, y) = tab_pos(ty, i);
+                    let (dx, dy) = icon_offset(ty.0);
+                    if let Some(d) = &tree.list[t].display {
+                        let icon = ItemStack::new(&d.icon, 1);
+                        self.draw_item(batch, &icon, left + x + dx, top + y + dy);
+                    }
                 }
             }
+            let atlas = &self.gui.atlas;
+            let title = tab.and_then(|t| tree.list[t].display.as_ref()).map_or_else(
+                || Text::translate("gui.advancements", &[]),
+                |d| text_of(&d.title),
+            );
+            batch.text_styled(atlas, &title, left + 8.0, top + 6.0, 0xFF40_4040, false);
         }
-        let atlas = &self.gui.atlas;
-        let title = tab.and_then(|t| tree.list[t].display.as_ref()).map_or_else(
-            || Text::translate("gui.advancements", &[]),
-            |d| text_of(&d.title),
-        );
-        batch.text_styled(atlas, &title, left + 8.0, top + 6.0, 0xFF40_4040, false);
         // Tooltips.
+        let atlas = &self.gui.atlas;
         if tab.is_some() {
             let alpha = (self.adv_ui.fade * 255.0).floor() as u32;
-            batch.fill(atlas, ix, iy, 234.0, 113.0, alpha << 24);
+            batch.fill(atlas, ix, iy, inside_w, inside_h, alpha << 24);
             if let Some(i) = self.adv_ui.hovered {
-                self.adv_draw_hover(batch, i, ix, iy, sx, sy, left, w);
+                self.adv_draw_hover(batch, i, lay, sx, sy, w);
             }
         }
         // Done.
         let atlas = &self.gui.atlas;
-        let (bx, by) = ((w / 2.0 - 100.0).floor(), h - FOOTER + 6.0);
-        let hover = ui::hovered(self.cursor, bx, by, 200.0, 20.0);
+        let hover = ui::hovered(self.cursor, lay.done_x, lay.done_y, lay.done_w, lay.done_h);
         ui::button(
             batch,
             atlas,
-            bx,
-            by,
-            200.0,
-            20.0,
+            lay.done_x,
+            lay.done_y,
+            lay.done_w,
+            lay.done_h,
             &Text::translate("gui.done", &[]),
             true,
             hover,
@@ -532,21 +852,43 @@ impl Game<'_> {
         // Tab tooltips: the tab title under the cursor.
         if view.tabs.len() > 1 {
             for (n, &t) in view.tabs.iter().enumerate() {
-                let Some((ty, i)) = tab_type(n) else { continue };
-                let (x, y) = tab_pos(ty, i);
-                let (x, y) = (left + x, top + y);
-                let (cx, cy) = self.cursor;
-                if cx > x && cx < x + ty.1 && cy > y && cy < y + ty.2 {
+                let hit = if legacy {
+                    let (x, y, tw, th) = lay.legacy_tab_rect(n, view.tabs.len());
+                    ui::hovered(hover_cursor, x, y, tw, th)
+                } else {
+                    let Some((ty, i)) = tab_type(n) else { continue };
+                    let (x, y) = tab_pos(ty, i);
+                    let (x, y) = (lay.card_x + x, lay.card_y + y);
+                    let (cx, cy) = self.cursor;
+                    cx > x && cx < x + ty.1 && cy > y && cy < y + ty.2
+                };
+                if hit {
                     if let Some(d) = &tree.list[t].display {
-                        ui::tooltip(batch, &self.gui.atlas, &[text_of(&d.title)], self.cursor);
+                        ui::tooltip(batch, &self.gui.atlas, &[text_of(&d.title)], hover_cursor);
                     }
                     break;
                 }
             }
         }
+        // Console inventory-style virtual cursor on top in ShulkDS mode.
+        if legacy
+            && let Some((cx, cy)) = self.adv_ui.pad_cursor
+            && self.gui.atlas.sprites.contains_key("shulkds/virtual_mouse")
+        {
+            ui::blit_sprite(
+                batch,
+                &self.gui.atlas,
+                "shulkds/virtual_mouse",
+                cx - 8.0,
+                cy - 8.0,
+                16.0,
+                16.0,
+                u32::MAX,
+            );
+        }
     }
     /// `AdvancementTab.tick`, run per frame at the tick rate's pace.
-    fn adv_tick_hover(&mut self, view: &View, sx: i32, sy: i32, left: f32, top: f32) {
+    fn adv_tick_hover(&mut self, view: &View, lay: AdvLayout, sx: i32, sy: i32, cursor: (f32, f32)) {
         let now = Instant::now();
         let ticks = self
             .adv_ui
@@ -554,12 +896,13 @@ impl Game<'_> {
             .map_or(0.0, |t| (now - t).as_secs_f32() * 20.0)
             .min(5.0);
         self.adv_ui.last_frame = Some(now);
-        let mx = (self.cursor.0 - left - 9.0).floor() as i32;
-        let my = (self.cursor.1 - top - 18.0).floor() as i32;
+        let mx = (cursor.0 - lay.ix).floor() as i32;
+        let my = (cursor.1 - lay.iy).floor() as i32;
+        let tree = self.adv_active_tree();
         let mut hovered = None;
-        if mx > 0 && mx < INSIDE_W && my > 0 && my < INSIDE_H {
+        if mx > 0 && mx < lay.inside_w && my > 0 && my < lay.inside_h {
             for &i in &view.widgets {
-                let hidden = self.adv.tree.list[i]
+                let hidden = tree.list[i]
                     .display
                     .as_ref()
                     .is_some_and(|d| d.hidden);
@@ -590,16 +933,15 @@ impl Game<'_> {
         &mut self,
         batch: &mut HudBatch,
         i: usize,
-        ix: f32,
-        iy: f32,
+        lay: AdvLayout,
         sx: i32,
         sy: i32,
-        left: f32,
         screen_w: f32,
     ) {
+        let (ix, iy, left) = (lay.ix, lay.iy, lay.card_x);
         let (title, desc, width) = self.adv_widget_text(i);
-        let tree = self.adv.tree.clone();
-        let a = &tree.list[i];
+        let tree = self.adv_active_tree();
+        let Some(a) = tree.list.get(i) else { return };
         let Some(d) = &a.display else { return };
         let Some((wx, wy)) = self.adv_ui.cache.as_ref().and_then(|c| c.pos[i]) else {
             return;
@@ -624,7 +966,7 @@ impl Game<'_> {
         });
         let atlas = &self.gui.atlas;
         let progress_w = progress.as_ref().map_or(0.0, |t| atlas.font.width_text(t)) as i32;
-        let top_side = title_bottom + desc_h >= INSIDE_H;
+        let top_side = title_bottom + desc_h >= lay.inside_h;
         let amount = if a.criteria.is_empty() || total == 0 {
             0.0
         } else {
@@ -745,6 +1087,111 @@ impl Game<'_> {
         let icon = ItemStack::new(&d.icon, 1);
         self.draw_item(batch, &icon, ix + f(x + 8), iy + f(y + 5));
     }
+    fn adv_cycle_tab(&mut self, dir: i32) {
+        let view = self.adv_view();
+        if view.tabs.len() <= 1 {
+            return;
+        }
+        let cur = self
+            .adv_ui
+            .tab
+            .and_then(|t| view.tabs.iter().position(|&r| r == t))
+            .unwrap_or(0);
+        let next = ((cur as i32 + dir).rem_euclid(view.tabs.len() as i32)) as usize;
+        self.adv_ui.tab = Some(view.tabs[next]);
+        self.adv_ui.scroll = None;
+        self.adv_ui.hovered = None;
+        self.audio.play_button_click();
+    }
+    fn adv_move_pad_cursor(&mut self, lay: AdvLayout, dx: f32, dy: f32) {
+        let view = self.adv_view();
+        let (mut cx, mut cy) = self
+            .adv_ui
+            .pad_cursor
+            .unwrap_or((lay.ix + lay.inside_w as f32 * 0.5, lay.iy + lay.inside_h as f32 * 0.5));
+        let (ix0, iy0) = (lay.ix + 8.0, lay.iy + 8.0);
+        let (ix1, iy1) = (lay.ix + lay.inside_w as f32 - 8.0, lay.iy + lay.inside_h as f32 - 8.0);
+        cx += dx;
+        cy += dy;
+        let mut pan_x = 0.0;
+        let mut pan_y = 0.0;
+        if cx < ix0 {
+            pan_x = f64::from(ix0 - cx);
+            cx = ix0;
+        } else if cx > ix1 {
+            pan_x = f64::from(ix1 - cx);
+            cx = ix1;
+        }
+        if cy < iy0 {
+            pan_y = f64::from(iy0 - cy);
+            cy = iy0;
+        } else if cy > iy1 {
+            pan_y = f64::from(iy1 - cy);
+            cy = iy1;
+        }
+        if pan_x != 0.0 || pan_y != 0.0 {
+            self.adv_scroll_by(&view, lay, pan_x, pan_y);
+        }
+        self.adv_ui.pad_cursor = Some((cx, cy));
+    }
+    pub(super) fn pad_advancements_button(
+        &mut self,
+        button: horizon_client::gamepad::Button,
+    ) -> bool {
+        use horizon_client::gamepad::Button;
+        if self.screen != Screen::Advancements || self.title.is_some() {
+            return false;
+        }
+        let (w, h) = self.gui_size();
+        let lay = self.adv_layout(w, h);
+        match button {
+            Button::LeftBumper => {
+                self.adv_cycle_tab(-1);
+                true
+            }
+            Button::RightBumper => {
+                self.adv_cycle_tab(1);
+                true
+            }
+            Button::DPadLeft => {
+                if lay.legacy {
+                    self.adv_move_pad_cursor(lay, -20.0, 0.0);
+                } else {
+                    let view = self.adv_view();
+                    self.adv_scroll_by(&view, lay, 24.0, 0.0);
+                }
+                true
+            }
+            Button::DPadRight => {
+                if lay.legacy {
+                    self.adv_move_pad_cursor(lay, 20.0, 0.0);
+                } else {
+                    let view = self.adv_view();
+                    self.adv_scroll_by(&view, lay, -24.0, 0.0);
+                }
+                true
+            }
+            Button::DPadUp => {
+                if lay.legacy {
+                    self.adv_move_pad_cursor(lay, 0.0, -20.0);
+                } else {
+                    let view = self.adv_view();
+                    self.adv_scroll_by(&view, lay, 0.0, 24.0);
+                }
+                true
+            }
+            Button::DPadDown => {
+                if lay.legacy {
+                    self.adv_move_pad_cursor(lay, 0.0, 20.0);
+                } else {
+                    let view = self.adv_view();
+                    self.adv_scroll_by(&view, lay, 0.0, -24.0);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
     /// A left button press or release.
     pub(super) fn advancements_mouse(&mut self, pressed: bool, _size: [u32; 2]) {
         if !pressed {
@@ -753,29 +1200,31 @@ impl Game<'_> {
             return;
         }
         let (w, h) = self.gui_size();
-        if ui::hovered(
-            self.cursor,
-            (w / 2.0 - 100.0).floor(),
-            h - FOOTER + 6.0,
-            200.0,
-            20.0,
-        ) {
+        let lay = self.adv_layout(w, h);
+        if ui::hovered(self.cursor, lay.done_x, lay.done_y, lay.done_w, lay.done_h) {
             self.audio
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
             self.close_advancements();
             return;
         }
         let view = self.adv_view();
-        let (left, top) = window(w, h);
         for (n, &t) in view.tabs.iter().enumerate() {
-            let Some((ty, i)) = tab_type(n) else { continue };
-            let (x, y) = tab_pos(ty, i);
-            let (x, y) = (left + x, top + y);
-            let (cx, cy) = self.cursor;
-            if cx > x && cx < x + ty.1 && cy > y && cy < y + ty.2 {
+            let hit = if lay.legacy {
+                let (x, y, tw, th) = lay.legacy_tab_rect(n, view.tabs.len());
+                ui::hovered(self.cursor, x, y, tw, th)
+            } else {
+                let Some((ty, i)) = tab_type(n) else { continue };
+                let (x, y) = tab_pos(ty, i);
+                let (x, y) = (lay.card_x + x, lay.card_y + y);
+                let (cx, cy) = self.cursor;
+                cx > x && cx < x + ty.1 && cy > y && cy < y + ty.2
+            };
+            if hit {
                 if self.adv_ui.tab != Some(t) {
                     self.adv_ui.tab = Some(t);
                     self.adv_ui.scroll = None;
+                    self.adv_ui.hovered = None;
+                    self.audio.play_button_click();
                 }
                 return;
             }
@@ -794,11 +1243,15 @@ impl Game<'_> {
             self.adv_ui.scrolling = true;
             return;
         }
+        let (w, h) = self.gui_size();
+        let lay = self.adv_layout(w, h);
         let view = self.adv_view();
-        self.adv_scroll_by(&view, f64::from(dx), f64::from(dy));
+        self.adv_scroll_by(&view, lay, f64::from(dx), f64::from(dy));
     }
     pub(super) fn advancements_scroll(&mut self, x: f32, y: f32) {
+        let (w, h) = self.gui_size();
+        let lay = self.adv_layout(w, h);
         let view = self.adv_view();
-        self.adv_scroll_by(&view, f64::from(x) * 16.0, f64::from(y) * 16.0);
+        self.adv_scroll_by(&view, lay, f64::from(x) * 16.0, f64::from(y) * 16.0);
     }
 }

@@ -541,13 +541,13 @@ impl Game<'_> {
         }
         // IntegratedServer.getWorldScreenshotFile: the client grabs the frame
         // the Select World list shows, and needs the save folder for it.
+        let save_dir = std::env::current_dir()?.join("saves").join(&folder);
         self.world_icon = Some(WorldIcon {
-            path: std::env::current_dir()?
-                .join("saves")
-                .join(&folder)
-                .join("icon.png"),
+            path: save_dir.join("icon.png"),
             last_attempt: None,
         });
+        self.world_preview_path =
+            Some(save_dir.join(horizon_client::hud::SHULKDS_WORLD_PREVIEW_FILE));
         self.integrated = Some(handle);
         Ok(())
     }

@@ -81,14 +81,50 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn apply_dev_override_text(cfg: &mut DevOverride, text: &str) {
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "repo" => cfg.repositories = vec![val.to_owned()],
+            "token" => cfg.token = Some(val.to_owned()),
+            "asset_prefix" => cfg.asset_prefix = val.to_owned(),
+            _ => {}
+        }
+    }
+}
+
 fn load_dev_override() -> DevOverride {
-    let (default_repos, asset_prefix, _) =
+    let (default_repos, asset_prefix, allow_override) =
         releases::channel_for_package(crate::android::package_id().as_deref());
-    DevOverride {
+    let mut cfg = DevOverride {
         repositories: default_repos.iter().map(|s| (*s).to_owned()).collect(),
         token: None,
         asset_prefix: asset_prefix.to_owned(),
+    };
+    if !allow_override {
+        return cfg;
     }
+    let candidates = [
+        Game::game_dir().join("update-dev.txt"),
+        horizon_client::logging::private_home().join("update-dev.txt"),
+    ];
+    if let Some(path) = candidates.into_iter().find(|p| p.is_file())
+        && let Ok(text) = std::fs::read_to_string(&path)
+    {
+        apply_dev_override_text(&mut cfg, &text);
+    }
+    cfg
 }
 
 fn current_app_version(_dev: &DevOverride) -> Option<String> {
@@ -318,8 +354,10 @@ impl Game<'_> {
                 .map(|(v, _)| v)
                 .unwrap_or_else(|| horizon_core::release::VERSION.to_owned())
         });
-        if self.screen == super::Screen::Options {
+        let mut back = 0;
+        while self.screen == super::Screen::Options && back < 6 {
             let _ = self.options_key(winit::keyboard::KeyCode::Escape, None);
+            back += 1;
         }
         let offer = &mut self.update_offer;
         offer.started = true;
@@ -628,7 +666,8 @@ impl Game<'_> {
         }
     }
 
-    /// A card in the middle of the top/main screen when not using the dual-screen title modal.
+    /// A Legacy4J-themed card in the middle of the top/main screen when not using the dual-screen
+    /// title modal (for example, checking for updates from in-game Options).
     pub(super) fn draw_update_offer(&self, batch: &mut HudBatch) {
         if self.shulkds_title_split_mode() {
             return;
@@ -649,83 +688,239 @@ impl Game<'_> {
             )
         };
         let view = Self::build_update_strings(&stage, release.as_ref(), done, total);
-        let title = view.stage_title;
-        let body = view.body;
+        let title = if view.version.is_empty() {
+            view.stage_title.clone()
+        } else {
+            format!("ShulkDS v{} Available", view.version)
+        };
         let buttons = view.buttons;
 
-        let mut ui = Ui::new(&self.gui.atlas, batch, (-1.0, -1.0));
-        let (w, h) = (ui.w, ui.h);
-        ui.fill(0.0, 0.0, w, h, color::with_alpha(color::BG, 0.72));
-        let card_w = (w - 48.0).min(470.0);
-        let pad = 22.0;
-        let mut lines = Vec::new();
-        let mut line = String::new();
-        for word in body.split(' ') {
-            let next = if line.is_empty() {
-                word.to_owned()
+        let a = &self.gui.atlas;
+        let (w, h) = (batch.width, batch.height);
+        batch.fill(a, 0.0, 0.0, w, h, u32::from_le_bytes([0, 0, 0, 128]));
+
+        let panel_pad = 8.0;
+        let recess_pad = 7.0;
+        let card_w = (w - 32.0).clamp(240.0, 348.0);
+        let inner_w = (card_w - panel_pad * 2.0).max(160.0);
+        let text_w = (inner_w - recess_pad * 2.0 - 16.0).max(120.0);
+
+        let body_text = horizon_client::text::Text::literal(view.body.clone());
+        let body_lines: Vec<String> = a
+            .font
+            .split(&body_text, text_w / 0.85)
+            .into_iter()
+            .take(5)
+            .map(|l| l.plain())
+            .collect();
+
+        let mut extra_lines: Vec<(String, u32, f32)> = Vec::new();
+        if !view.highlights.is_empty() {
+            extra_lines.push((
+                "Highlights:".into(),
+                u32::from_le_bytes([242, 186, 68, 255]),
+                0.82,
+            ));
+            for item in view.highlights.iter().take(3) {
+                let bullet = horizon_client::text::Text::literal(format!("- {item}"));
+                for line in a.font.split(&bullet, text_w / 0.78).into_iter().take(2) {
+                    extra_lines.push((
+                        line.plain(),
+                        u32::from_le_bytes([232, 232, 236, 255]),
+                        0.78,
+                    ));
+                }
+            }
+        }
+
+        let bar_h = if view.progress.is_some() { 16.0 } else { 0.0 };
+        let info_h = 12.0
+            + body_lines.len() as f32 * 10.0
+            + if extra_lines.is_empty() {
+                0.0
             } else {
-                format!("{line} {word}")
+                6.0 + extra_lines.len() as f32 * 9.5
+            }
+            + bar_h;
+        let recess_h = (info_h + recess_pad * 2.0).clamp(48.0, (h - 90.0).max(48.0));
+        let btn_h = 20.0;
+        let card_h = panel_pad + 16.0 + recess_h + 6.0 + btn_h + panel_pad;
+        let ox = ((w - card_w) * 0.5).floor();
+        let oy = ((h - card_h) * 0.5).floor().max(6.0);
+
+        let dark_border = u32::from_le_bytes([22, 22, 24, 255]);
+        let stone_fill = u32::from_le_bytes([42, 42, 46, 255]);
+        let stone_bevel = u32::from_le_bytes([78, 78, 84, 255]);
+        let title_col = u32::from_le_bytes([52, 52, 56, 255]);
+        let white = u32::from_le_bytes([255, 255, 255, 255]);
+        let green = u32::from_le_bytes([82, 184, 98, 255]);
+        let amber = u32::from_le_bytes([242, 186, 68, 255]);
+        let red = u32::from_le_bytes([228, 84, 84, 255]);
+        let muted = u32::from_le_bytes([188, 190, 196, 255]);
+
+        let themed =
+            horizon_client::hud::shulkds_ui_active() && a.sprites.contains_key("legacy/tiles/panel");
+        if themed {
+            horizon_client::ui::nine_slice_scaled(
+                batch,
+                a,
+                "legacy/tiles/panel",
+                24,
+                24,
+                [8; 4],
+                ox,
+                oy,
+                card_w,
+                card_h,
+                u32::MAX,
+            );
+        } else {
+            batch.fill(a, ox, oy, card_w, card_h, stone_fill);
+        }
+
+        let ix = ox + panel_pad;
+        let hy = oy + panel_pad;
+        let header = if view.size_mb.is_empty() {
+            title.clone()
+        } else {
+            format!("{title} ({} MB)", view.size_mb)
+        };
+        let hw = HudBatch::text_width(a, &header);
+        let hs = if hw > inner_w - 4.0 && hw > 0.0 {
+            ((inner_w - 4.0) / hw).clamp(0.65, 1.0)
+        } else {
+            1.0
+        };
+        batch.text_scaled(a, &header, ix + 1.0, hy + 2.0, hs, title_col, false);
+
+        let ry = hy + 16.0;
+        if themed && a.sprites.contains_key("legacy/tiles/panel_recess") {
+            horizon_client::ui::nine_slice_scaled(
+                batch,
+                a,
+                "legacy/tiles/panel_recess",
+                24,
+                24,
+                [8; 4],
+                ix,
+                ry,
+                inner_w,
+                recess_h,
+                u32::MAX,
+            );
+        } else {
+            batch.fill(a, ix, ry, inner_w, recess_h, dark_border);
+        }
+
+        let scx = ix + recess_pad;
+        let scy = ry + recess_pad;
+        let scw = (inner_w - recess_pad * 2.0).max(40.0);
+        let sch = (recess_h - recess_pad * 2.0).max(24.0);
+        batch.fill(a, scx, scy, scw, sch, stone_fill);
+        batch.fill(a, scx, scy, scw, 1.0, dark_border);
+        batch.fill(a, scx, scy + sch - 1.0, scw, 1.0, dark_border);
+        batch.fill(a, scx, scy, 1.0, sch, dark_border);
+        batch.fill(a, scx + scw - 1.0, scy, 1.0, sch, dark_border);
+        batch.fill(a, scx + 1.0, scy + 1.0, scw - 2.0, 1.0, stone_bevel);
+        batch.fill(a, scx + 1.0, scy + 1.0, 1.0, sch - 2.0, stone_bevel);
+
+        let mut ty = scy + 6.0;
+        let clip_start = batch.vertices.len();
+        for line in &body_lines {
+            let col = if !view.version.is_empty() {
+                white
+            } else {
+                muted
             };
-            if !line.is_empty() && ui.measure(Face::Regular, 14.0, &next) > card_w - 2.0 * pad {
-                lines.push(std::mem::replace(&mut line, word.to_owned()));
-            } else {
-                line = next;
+            batch.text_scaled(a, line, scx + 8.0, ty, 0.85, col, true);
+            ty += 10.0;
+        }
+        if !extra_lines.is_empty() {
+            ty += 4.0;
+            for (line, col, sc) in &extra_lines {
+                if ty + 8.0 > scy + sch - bar_h - 3.0 {
+                    break;
+                }
+                batch.text_scaled(a, line, scx + 8.0, ty, *sc, *col, true);
+                ty += 9.5;
             }
         }
-        lines.push(line);
-        let bar = view.progress.is_some();
-        let button_h = 40.0;
-        let card_h = pad
-            + 26.0
-            + 12.0
-            + lines.len() as f32 * 21.0
-            + if bar { 22.0 } else { 0.0 }
-            + 22.0
-            + button_h
-            + pad;
-        let (x, y) = ((w - card_w) / 2.0, ((h - card_h) / 2.0).max(8.0));
-        ui.rounded(x, y, card_w, card_h, 14.0, color::BG);
-        ui.border(x, y, card_w, card_h, 14.0, color::BORDER);
-        ui.text(Face::Semibold, 18.0, x + pad, y + pad, color::TEXT, &title);
-        let mut ty = y + pad + 26.0 + 12.0;
-        for line in &lines {
-            ui.text(Face::Regular, 14.0, x + pad, ty, color::MUTED, line);
-            ty += 21.0;
-        }
+        batch.clip_since(
+            clip_start,
+            scx + 2.0,
+            scy + 2.0,
+            scx + scw - 2.0,
+            scy + sch - 2.0,
+        );
+
         if let Some(f) = view.progress {
-            let bw = card_w - 2.0 * pad;
-            let bar_y = ty + 8.0;
-            ui.rounded(x + pad, bar_y, bw, 6.0, 3.0, color::RAISED);
+            let bw = (scw - 16.0).max(20.0);
+            let bar_y = scy + sch - 12.0;
+            batch.fill(
+                a,
+                scx + 8.0,
+                bar_y,
+                bw,
+                6.0,
+                u32::from_le_bytes([16, 18, 22, 255]),
+            );
             if f > 0.0 {
-                ui.rounded(x + pad, bar_y, (bw * f).max(6.0), 6.0, 3.0, color::ACCENT);
+                batch.fill(a, scx + 8.0, bar_y, (bw * f).max(6.0), 6.0, green);
             }
         }
-        // The first button is the primary one, on the right; the others to its left.
-        let by = y + card_h - pad - button_h;
-        let gap = 12.0;
-        let n = buttons.len() as f32;
-        let bw = (card_w - 2.0 * pad - gap * (n - 1.0)) / n;
+
+        // First button is the primary action on the right; others sit to its left.
+        let by = oy + card_h - panel_pad - btn_h;
+        let gap = 5.0;
+        let n = buttons.len().max(1);
+        let bw = ((inner_w - gap * (n as f32 - 1.0)) / n as f32).floor();
         let mut drawn = [None; 3];
         for (i, text) in buttons.iter().enumerate() {
-            let bx = x + card_w - pad - bw - i as f32 * (bw + gap);
-            let rect = [bx, by, bw, button_h];
-            let (fill, ink) = if i == 0 && buttons.len() > 1 {
-                (color::ACCENT, color::ON_ACCENT)
+            let bx = ix + inner_w - bw - i as f32 * (bw + gap);
+            let rect = [bx, by, bw, btn_h];
+            if a.sprites.contains_key("gui/sprites/widget/button") {
+                horizon_client::ui::nine_slice_scaled(
+                    batch,
+                    a,
+                    "gui/sprites/widget/button",
+                    200,
+                    20,
+                    [3; 4],
+                    bx,
+                    by,
+                    bw,
+                    btn_h,
+                    u32::MAX,
+                );
             } else {
-                (color::RAISED, color::TEXT)
+                batch.fill(a, bx, by, bw, btn_h, stone_fill);
+            }
+            let accent = if i == 0 && n > 1 {
+                green
+            } else if i == 1 && n == 3 {
+                amber
+            } else {
+                red
             };
-            ui.rounded(rect[0], rect[1], rect[2], rect[3], 10.0, fill);
-            ui.text_centered(
-                Face::Semibold,
-                15.0,
-                rect[0] + rect[2] / 2.0,
-                rect[1] + (rect[3] - 15.0) / 2.0 - 2.0,
-                ink,
-                text,
+            batch.fill(
+                a,
+                bx + 2.0,
+                by + btn_h - 3.0,
+                (bw - 4.0).max(4.0),
+                2.0,
+                accent,
             );
+            let lw = HudBatch::text_width(a, text);
+            let ls = if lw > bw - 10.0 && lw > 0.0 {
+                ((bw - 10.0) / lw).clamp(0.65, 0.92)
+            } else {
+                0.92
+            };
+            let lx = bx + (bw - lw * ls) * 0.5;
+            let ly = by + (btn_h - 8.0 * ls) * 0.5 - 0.5;
+            batch.text_scaled(a, text, lx, ly, ls, white, true);
             drawn[i] = Some(rect);
         }
-        ui.finish();
         self.update_offer.buttons.set(drawn);
     }
 
@@ -757,5 +952,26 @@ impl Game<'_> {
         };
         self.shulkds_update_act(button);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_dev_override_text_updates_repo_token_and_prefix() {
+        let mut cfg = DevOverride {
+            repositories: vec!["NaiSenshin/ShulkDS-Dev".to_owned()],
+            token: None,
+            asset_prefix: "shulkds-dev".to_owned(),
+        };
+        apply_dev_override_text(
+            &mut cfg,
+            "# dev token\ntoken = ghp_example123\nrepo = NaiSenshin/ShulkDS-Dev\nasset_prefix = shulkds-dev\n",
+        );
+        assert_eq!(cfg.repositories, ["NaiSenshin/ShulkDS-Dev"]);
+        assert_eq!(cfg.token.as_deref(), Some("ghp_example123"));
+        assert_eq!(cfg.asset_prefix, "shulkds-dev");
     }
 }

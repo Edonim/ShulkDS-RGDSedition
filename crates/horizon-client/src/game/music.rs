@@ -34,6 +34,13 @@ impl Game<'_> {
             &[][..]
         };
         self.music.set_off(off);
+        // ShulkDS: give all main menu tracks (including the 4 C418 ones) equal weight.
+        if self.shulkds.config.enabled {
+            self.audio
+                .engine
+                .registry
+                .equalize_weights("minecraft:music.menu");
+        }
         // LevelLoadingScreen: no new track before the player is in the world.
         let loading = self.title.is_none() && self.player.is_none() && self.win.is_none();
         self.music

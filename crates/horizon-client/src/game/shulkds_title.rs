@@ -56,6 +56,7 @@ enum HitAct {
     MainLanguage,
     MainAccess,
     MainCredits,
+    MainShulkSettings,
     MainQuit,
     MainProfile,
     BackToMain,
@@ -79,6 +80,8 @@ enum HitAct {
     OptionsDone,
     ModalBack,
     ModalOpenKeyboard,
+    EditFocusName,
+    EditButton(u8),
     UpdateAction(u8),
 }
 
@@ -144,6 +147,7 @@ impl Default for ShulkdsTitleState {
 enum BottomTitleKind {
     Main,
     Select,
+    Edit,
     Create,
     MultiplayerList,
     MultiplayerWarning,
@@ -166,7 +170,10 @@ impl Game<'_> {
             return false;
         };
         match &title.mode {
-            Mode::Main | Mode::Select { .. } | Mode::MultiplayerWarning { .. } => true,
+            Mode::Main
+            | Mode::Select { .. }
+            | Mode::Edit { .. }
+            | Mode::MultiplayerWarning { .. } => true,
             Mode::Create { .. } => !title.has_create_modal(),
             Mode::Multiplayer(MpScreen::List { .. }) => true,
             _ => false,
@@ -184,6 +191,7 @@ impl Game<'_> {
         Some(match &title.mode {
             Mode::Main => BottomTitleKind::Main,
             Mode::Select { .. } => BottomTitleKind::Select,
+            Mode::Edit { .. } => BottomTitleKind::Edit,
             Mode::Create { .. } if !title.has_create_modal() => BottomTitleKind::Create,
             Mode::Multiplayer(MpScreen::List { .. }) => BottomTitleKind::MultiplayerList,
             Mode::MultiplayerWarning { .. } => BottomTitleKind::MultiplayerWarning,
@@ -295,6 +303,83 @@ impl Game<'_> {
         }
     }
 
+    fn draw_title_lce_panel(&self, batch: &mut HudBatch, [x, y, w, h]: [f32; 4]) {
+        let a = &self.gui.atlas;
+        if a.sprites.contains_key("legacy/tiles/panel") {
+            ui::nine_slice_scaled(
+                batch,
+                a,
+                "legacy/tiles/panel",
+                24,
+                24,
+                [8; 4],
+                x,
+                y,
+                w,
+                h,
+                u32::MAX,
+            );
+        } else {
+            self.draw_stone_panel(batch, [x, y, w, h]);
+        }
+    }
+
+    fn draw_title_lce_recess(&self, batch: &mut HudBatch, [x, y, w, h]: [f32; 4]) {
+        let a = &self.gui.atlas;
+        if a.sprites.contains_key("legacy/tiles/panel_recess") {
+            ui::nine_slice_scaled(
+                batch,
+                a,
+                "legacy/tiles/panel_recess",
+                24,
+                24,
+                [8; 4],
+                x,
+                y,
+                w,
+                h,
+                u32::MAX,
+            );
+        } else {
+            self.draw_stone_panel(batch, [x, y, w, h]);
+        }
+    }
+
+    fn draw_title_scrollbar(
+        &self,
+        batch: &mut HudBatch,
+        [sx, sy, sw, sh]: [f32; 4],
+        scroll: f32,
+        max_scroll: f32,
+    ) {
+        let a = &self.gui.atlas;
+        batch.fill(a, sx, sy, sw, sh, rgba(18, 18, 20, 255));
+        if max_scroll > 0.5 {
+            let total = sh + max_scroll;
+            let thumb_h = (sh * (sh / total)).clamp(14.0, sh);
+            let frac = (scroll / max_scroll).clamp(0.0, 1.0);
+            let ty = sy + frac * (sh - thumb_h);
+            batch.fill(a, sx, ty, sw, thumb_h, rgba(162, 162, 166, 255));
+            batch.fill(
+                a,
+                sx,
+                ty,
+                (sw - 1.0).max(1.0),
+                1.0,
+                rgba(210, 210, 214, 255),
+            );
+        } else {
+            batch.fill(
+                a,
+                sx + 1.0,
+                sy + 1.0,
+                (sw - 2.0).max(1.0),
+                (sh - 2.0).max(1.0),
+                rgba(76, 76, 82, 255),
+            );
+        }
+    }
+
     pub(super) fn draw_stone_panel(&self, batch: &mut HudBatch, [x, y, w, h]: [f32; 4]) {
         let a = &self.gui.atlas;
         batch.fill(a, x, y, w, h, rgba(12, 12, 14, 255));
@@ -383,6 +468,15 @@ impl Game<'_> {
             };
             self.draw_title_card(batch, rect, bg, bd, None);
         }
+        // Make it clearly visible when a disabled button is focused or hovered.
+        if !enabled && (focused || hovered) {
+            let edge = rgba(224, 228, 240, 255);
+            let [x, y, w, h] = rect;
+            batch.fill(a, x, y, w, 1.0, edge);
+            batch.fill(a, x, y + h - 1.0, w, 1.0, edge);
+            batch.fill(a, x, y, 1.0, h, edge);
+            batch.fill(a, x + w - 1.0, y, 1.0, h, edge);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -393,7 +487,7 @@ impl Game<'_> {
         by: f32,
         rect: [f32; 4],
         label: &str,
-        _accent: Option<u32>,
+        accent: Option<u32>,
         enabled: bool,
         active: bool,
         act: HitAct,
@@ -404,7 +498,7 @@ impl Game<'_> {
             .iter()
             .filter(|h| h.focusable)
             .count();
-        let focused = self.shulkds_title.focus_idx == focus_ordinal && enabled;
+        let focused = self.shulkds_title.focus_idx == focus_ordinal;
         self.shulkds_title.hits.push(HitItem {
             rect: [rect[0] - bx, rect[1] - by, rect[2], rect[3]],
             act,
@@ -423,6 +517,65 @@ impl Game<'_> {
         let fg = if !enabled {
             rgba(160, 160, 160, 255)
         } else if active || focused || hovered {
+            rgba(255, 255, 160, 255)
+        } else if accent == Some(ACCENT_RED) {
+            rgba(255, 132, 132, 255)
+        } else {
+            TEXT_WHITE
+        };
+        let tx = rect[0] + (rect[2] - tw * scale) * 0.5;
+        let ty = rect[1] + (rect[3] - 8.0 * scale) * 0.5 + if pressed { 1.0 } else { 0.0 };
+        batch.text_scaled(a, label, tx, ty, scale, fg, true);
+    }
+
+    fn draw_title_tinted_pill_btn(
+        &mut self,
+        batch: &mut HudBatch,
+        bx: f32,
+        by: f32,
+        rect: [f32; 4],
+        label: &str,
+        [normal, hover, press, fallback_accent]: [u32; 4],
+        act: HitAct,
+    ) {
+        let focus_ordinal = self
+            .shulkds_title
+            .hits
+            .iter()
+            .filter(|h| h.focusable)
+            .count();
+        let focused = self.shulkds_title.focus_idx == focus_ordinal;
+        self.shulkds_title.hits.push(HitItem {
+            rect: [rect[0] - bx, rect[1] - by, rect[2], rect[3]],
+            act,
+            enabled: true,
+            focusable: true,
+        });
+        let hovered = self.hit_under_pointer([rect[0] - bx, rect[1] - by, rect[2], rect[3]]);
+        let pressed = hovered && self.shulkds_title.pointer_down;
+        let a = &self.gui.atlas;
+        // Always tint the neutral button sprite so hover/focus produces a brighter
+        // version of the button's own hue instead of blending with the blue highlight sprite.
+        let sprite = "gui/sprites/widget/button";
+        let tint = if pressed {
+            press
+        } else if focused || hovered {
+            hover
+        } else {
+            normal
+        };
+        if a.sprites.contains_key(sprite) {
+            ui::nine_slice_scaled(
+                batch, a, sprite, 200, 20, [3; 4], rect[0], rect[1], rect[2], rect[3], tint,
+            );
+        } else {
+            self.draw_title_card(batch, rect, tint, fallback_accent, None);
+        }
+        let tw = HudBatch::text_width(a, label).max(1.0);
+        let scale = ((rect[2] - 8.0).max(8.0) / tw)
+            .min((rect[3] - 4.0).max(6.0) / 8.0)
+            .clamp(0.55, 1.0);
+        let fg = if focused || hovered {
             rgba(255, 255, 160, 255)
         } else {
             TEXT_WHITE
@@ -506,78 +659,99 @@ impl Game<'_> {
         self.shulkds_title.top_create_origin = None;
         let (w, h) = (batch.width, batch.height);
         let kind = self.current_title_kind();
-        let show_top_bar = matches!(
-            kind,
-            Some(
-                BottomTitleKind::Select
-                    | BottomTitleKind::Create
-                    | BottomTitleKind::MultiplayerList
-            )
-        );
-        self.draw_title_top_vignette(batch, w, h, show_top_bar);
+        let panel_title_col = rgba(52, 52, 56, 255);
+        let panel_hint_col = rgba(88, 88, 94, 255);
+        let panel_pad = 8.0;
+
+        if kind == Some(BottomTitleKind::Main) && self.shulkds_update_modal_view().is_none() {
+            self.draw_title_top_vignette(batch, w, h, false);
+        } else {
+            batch.fill(&self.gui.atlas, 0.0, 0.0, w, h, rgba(0, 0, 0, 112));
+        }
 
         if let Some(upd) = self.shulkds_update_modal_view() {
-            batch.fill(&self.gui.atlas, 0.0, 0.0, w, h, rgba(8, 10, 14, 175));
-            let card_w = (w - 40.0).clamp(180.0, 340.0);
-            let card_h = (h - 32.0).clamp(112.0, 176.0);
-            let cx = ((w - card_w) * 0.5).floor();
-            let cy = ((h - card_h) * 0.5).floor();
-            self.draw_stone_panel(batch, [cx, cy, card_w, card_h]);
-            batch.fill(
+            let outer_w = (w - 30.0).clamp(280.0, 428.0);
+            let outer_h = (h - 24.0).clamp(132.0, 196.0);
+            let ox = ((w - outer_w) * 0.5).floor();
+            let oy = ((h - outer_h) * 0.5).floor();
+            self.draw_title_lce_panel(batch, [ox, oy, outer_w, outer_h]);
+
+            let ix = ox + panel_pad;
+            let iw = outer_w - panel_pad * 2.0;
+            let hy = oy + panel_pad;
+            batch.text_scaled(
                 &self.gui.atlas,
-                cx + 2.0,
-                cy + 2.0,
-                card_w - 4.0,
-                2.0,
-                ACCENT_GREEN,
+                "ShulkDS > Update",
+                ix + 1.0,
+                hy + 1.0,
+                1.0,
+                panel_title_col,
+                false,
             );
+
+            let recess_y = hy + 15.0;
+            let recess_h = (oy + outer_h - panel_pad - recess_y).max(74.0);
+            self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+            let recess_pad = 7.0;
+            let card_x = ix + recess_pad;
+            let card_y = recess_y + recess_pad;
+            let card_w = (iw - recess_pad * 2.0).max(60.0);
+            let card_h = (recess_h - recess_pad * 2.0).max(60.0);
+            self.draw_stone_panel(batch, [card_x, card_y, card_w, card_h]);
 
             let hdr = if upd.version.is_empty() {
                 upd.stage_title.clone()
             } else {
                 format!("ShulkDS v{} Available", upd.version)
             };
-            let (hdr_fit, hs) = self.fit_text_width(&hdr, card_w - 24.0, 1.10);
-            let hw = HudBatch::text_width(&self.gui.atlas, &hdr_fit) * hs;
+            let (hdr_fit, hs) = self.fit_text_width(&hdr, card_w - 18.0, 1.08);
             batch.text_scaled(
                 &self.gui.atlas,
                 &hdr_fit,
-                cx + (card_w - hw) * 0.5,
-                cy + 10.0,
+                card_x + 9.0,
+                card_y + 8.0,
                 hs,
                 ACCENT_GREEN,
                 true,
             );
 
-            let mut ly = cy + 25.0;
+            let mut ly = card_y + 23.0;
             if !upd.size_mb.is_empty() {
                 let sz = format!("Download size: {} MB", upd.size_mb);
-                let sw = HudBatch::text_width(&self.gui.atlas, &sz) * 0.80;
                 batch.text_scaled(
                     &self.gui.atlas,
                     &sz,
-                    cx + (card_w - sw) * 0.5,
+                    card_x + 9.0,
                     ly,
-                    0.80,
+                    0.82,
                     TEXT_MUTED,
                     true,
                 );
-                ly += 13.0;
+                ly += 12.0;
             }
+            batch.fill(
+                &self.gui.atlas,
+                card_x + 9.0,
+                ly,
+                (card_w - 18.0).max(20.0),
+                1.0,
+                rgba(64, 64, 68, 255),
+            );
+            ly += 6.0;
 
-            let inner_w = card_w - 24.0;
+            let inner_w = (card_w - 18.0).max(40.0);
             if !upd.highlights.is_empty() {
                 batch.text_scaled(
                     &self.gui.atlas,
                     "Highlights:",
-                    cx + 12.0,
+                    card_x + 9.0,
                     ly,
                     0.85,
                     ACCENT_AMBER,
                     true,
                 );
                 ly += 11.0;
-                let max_y = cy + card_h - 14.0;
+                let max_y = card_y + card_h - 8.0;
                 for item in &upd.highlights {
                     let bullet = format!("- {item}");
                     let txt = horizon_client::text::Text::literal(bullet);
@@ -590,7 +764,7 @@ impl Game<'_> {
                         batch.text_scaled(
                             &self.gui.atlas,
                             &s,
-                            cx + 12.0,
+                            card_x + 9.0,
                             ly,
                             0.80,
                             TEXT_WHITE,
@@ -608,7 +782,15 @@ impl Game<'_> {
                 let wrapped = self.gui.atlas.font.split(&txt, inner_w / 0.85);
                 for line in wrapped.into_iter().take(6) {
                     let s = line.plain();
-                    batch.text_scaled(&self.gui.atlas, &s, cx + 12.0, ly, 0.85, TEXT_WHITE, true);
+                    batch.text_scaled(
+                        &self.gui.atlas,
+                        &s,
+                        card_x + 9.0,
+                        ly,
+                        0.85,
+                        TEXT_WHITE,
+                        true,
+                    );
                     ly += 11.0;
                 }
             }
@@ -682,7 +864,7 @@ impl Game<'_> {
                 );
             }
             Some(BottomTitleKind::Select) => {
-                // Auto-select first world so the Hero Showcase card is immediately populated
+                // Auto-select first world so the showcase card is immediately populated
                 if let Some(title) = self.title.as_mut()
                     && let Mode::Select { worlds, selected } = &mut title.mode
                     && selected.is_none()
@@ -697,214 +879,451 @@ impl Game<'_> {
                     return;
                 };
 
+                let outer_w = (w - 24.0).clamp(280.0, 444.0);
+                let inner_w = outer_w - panel_pad * 2.0;
+                let head_h = 15.0;
+                let foot_h = 12.0;
+                let body_h = (h - 72.0).clamp(108.0, 152.0);
+                let outer_h = (panel_pad * 2.0 + head_h + body_h + foot_h + 6.0).min(h - 14.0);
+                let ox = ((w - outer_w) * 0.5).floor();
+                let oy = ((h - outer_h) * 0.5).floor();
+                self.draw_title_lce_panel(batch, [ox, oy, outer_w, outer_h]);
+
+                let ix = ox + panel_pad;
+                let hy = oy + panel_pad;
+                let world_word = if worlds.len() == 1 { "World" } else { "Worlds" };
+                let crumb = format!("Home > Singleplayer  ({} {world_word})", worlds.len());
+                let (crumb_fit, cs) = self.fit_text_width(&crumb, inner_w - 4.0, 1.0);
                 batch.text_scaled(
                     &self.gui.atlas,
-                    "HOME  >  SINGLEPLAYER",
-                    8.0,
-                    5.0,
-                    0.85,
-                    TEXT_MUTED,
-                    true,
-                );
-                let count_txt = format!("{} Worlds", worlds.len());
-                let cw = HudBatch::text_width(&self.gui.atlas, &count_txt) * 0.85;
-                batch.text_scaled(
-                    &self.gui.atlas,
-                    &count_txt,
-                    w - cw - 8.0,
-                    5.0,
-                    0.85,
-                    ACCENT_GREEN,
-                    true,
+                    &crumb_fit,
+                    ix + 1.0,
+                    hy + 2.0,
+                    cs,
+                    panel_title_col,
+                    false,
                 );
 
-                let card_w = (w - 36.0).min(340.0);
-                let card_h = (h - 68.0).clamp(92.0, 128.0);
-                let cx = ((w - card_w) * 0.5).floor();
-                let cy = ((h - card_h) * 0.5).floor();
-
+                let body_y = hy + head_h + 1.0;
+                let gap = 7.0;
                 if let Some(idx) = *selected
                     && let Some(world) = worlds.get(idx)
                 {
                     let (mode_lbl, mode_col) =
                         Self::game_mode_badge(world.game_mode, world.hardcore);
-                    self.draw_stone_panel(batch, [cx, cy, card_w, card_h]);
+                    // Full 16:9 widescreen preview on the left + narrower details card on the right
+                    let icon_pad = 4.0;
+                    let right_min_w = 132.0;
+                    let ideal_preview_h = (body_h - icon_pad * 2.0).max(54.0);
+                    let max_left_w = (inner_w - gap - right_min_w).max(96.0);
+                    let left_w = (ideal_preview_h * 16.0 / 9.0 + icon_pad * 2.0).min(max_left_w);
+                    let right_x = ix + left_w + gap;
+                    let right_w = (inner_w - left_w - gap).max(right_min_w);
+                    self.draw_stone_panel(batch, [ix, body_y, left_w, body_h]);
+                    self.draw_stone_panel(batch, [right_x, body_y, right_w, body_h]);
 
-                    let icon_sz = (card_h - 32.0).clamp(42.0, 58.0);
-                    let ix = cx + 14.0;
-                    let iy = cy + (card_h - icon_sz) * 0.5;
+                    let preview_w = (left_w - icon_pad * 2.0).max(32.0);
+                    let preview_h = (preview_w * 9.0 / 16.0).min(body_h - icon_pad * 2.0);
+                    let preview_x = (ix + (left_w - preview_w) * 0.5).floor();
+                    let preview_y = (body_y + (body_h - preview_h) * 0.5).floor();
                     batch.fill(
                         &self.gui.atlas,
-                        ix - 2.0,
-                        iy - 2.0,
-                        icon_sz + 4.0,
-                        icon_sz + 4.0,
-                        BORDER_DARK,
+                        preview_x,
+                        preview_y,
+                        preview_w,
+                        preview_h,
+                        rgba(12, 12, 14, 255),
                     );
-                    title.draw_world_icon_at(
+                    if !title.draw_world_preview_at(
                         &self.gui.atlas,
                         batch,
                         world,
-                        idx % horizon_client::hud::WORLD_ICON_SLOTS,
-                        ix,
-                        iy,
-                        icon_sz,
-                    );
+                        preview_x,
+                        preview_y,
+                        preview_w,
+                        preview_h,
+                    ) {
+                        let icon_sz = (preview_h - 10.0).clamp(32.0, preview_w - 8.0);
+                        let icon_x = (preview_x + (preview_w - icon_sz) * 0.5).floor();
+                        let icon_y = (preview_y + (preview_h - icon_sz) * 0.5).floor();
+                        title.draw_world_icon_at(
+                            &self.gui.atlas,
+                            batch,
+                            world,
+                            idx % horizon_client::hud::WORLD_ICON_SLOTS,
+                            icon_x,
+                            icon_y,
+                            icon_sz,
+                        );
+                    }
 
-                    let tx = ix + icon_sz + 14.0;
-                    let tw_avail = (cx + card_w - 12.0 - tx).max(60.0);
-                    let (wname, wscale) = self.fit_text_width(&world.name, tw_avail, 1.35);
+                    let tx = right_x + 8.0;
+                    let tw_avail = (right_w - 16.0).max(60.0);
+                    let (wname, wscale) = self.fit_text_width(&world.name, tw_avail, 1.05);
                     batch.text_scaled(
                         &self.gui.atlas,
                         &wname,
                         tx,
-                        iy + 2.0,
+                        body_y + 8.0,
                         wscale,
                         TEXT_WHITE,
                         true,
                     );
 
                     // Pills: Game mode + Commands
-                    let pill_y = iy + 20.0;
-                    let mpw = HudBatch::text_width(&self.gui.atlas, mode_lbl) * 0.85 + 10.0;
+                    let pill_y = body_y + 23.0;
+                    let mpw = HudBatch::text_width(&self.gui.atlas, mode_lbl) * 0.8 + 9.0;
                     self.draw_title_card(
                         batch,
                         [tx, pill_y, mpw, 13.0],
-                        rgba(36, 36, 38, 240),
+                        rgba(20, 20, 24, 255),
                         mode_col,
                         None,
                     );
                     batch.text_scaled(
                         &self.gui.atlas,
                         mode_lbl,
-                        tx + 5.0,
+                        tx + 4.5,
                         pill_y + 3.0,
-                        0.85,
+                        0.8,
                         mode_col,
                         true,
                     );
 
                     if world.commands {
-                        let cmd_x = tx + mpw + 5.0;
+                        let cmd_x = tx + mpw + 4.0;
                         let cmd_lbl = "Commands";
-                        let cmw = HudBatch::text_width(&self.gui.atlas, cmd_lbl) * 0.82 + 10.0;
-                        if cmd_x + cmw < cx + card_w - 8.0 {
+                        let cmw = HudBatch::text_width(&self.gui.atlas, cmd_lbl) * 0.78 + 8.0;
+                        if cmd_x + cmw < right_x + right_w - 6.0 {
                             self.draw_title_card(
                                 batch,
                                 [cmd_x, pill_y, cmw, 13.0],
-                                rgba(36, 36, 38, 240),
+                                rgba(20, 20, 24, 255),
                                 BORDER_SOFT,
                                 None,
                             );
                             batch.text_scaled(
                                 &self.gui.atlas,
                                 cmd_lbl,
-                                cmd_x + 5.0,
+                                cmd_x + 4.0,
                                 pill_y + 3.0,
-                                0.82,
+                                0.78,
                                 TEXT_MUTED,
                                 true,
                             );
                         }
                     }
 
-                    let date: chrono::DateTime<chrono::Local> = world.modified.into();
-                    let meta = format!(
-                        "Folder: {}  ·  {}",
-                        world.folder,
-                        date.format("%Y-%m-%d %H:%M")
+                    let div_y = pill_y + 18.0;
+                    batch.fill(
+                        &self.gui.atlas,
+                        tx,
+                        div_y,
+                        tw_avail,
+                        1.0,
+                        rgba(64, 64, 68, 255),
                     );
-                    let (meta_fit, ms) = self.fit_text_width(&meta, tw_avail, 0.82);
+
+                    let date: chrono::DateTime<chrono::Local> = world.modified.into();
+                    let date_txt = date.format("%Y-%m-%d %H:%M").to_string();
+                    let (date_fit, ds) = self.fit_text_width(&date_txt, tw_avail, 0.8);
                     batch.text_scaled(
                         &self.gui.atlas,
-                        &meta_fit,
+                        &date_fit,
                         tx,
-                        pill_y + 19.0,
-                        ms,
+                        div_y + 6.0,
+                        ds,
                         TEXT_MUTED,
                         true,
                     );
 
-                    let status_line = if world.corrupted {
-                        ("Corrupted level data (tap Play to recover)", ACCENT_RED)
+                    let folder_txt = format!("Folder: {}", world.folder);
+                    let (folder_fit, fs) = self.fit_text_width(&folder_txt, tw_avail, 0.8);
+                    batch.text_scaled(
+                        &self.gui.atlas,
+                        &folder_fit,
+                        tx,
+                        div_y + 18.0,
+                        fs,
+                        TEXT_MUTED,
+                        true,
+                    );
+
+                    let ver_fallback = format!(
+                        "Minecraft {}",
+                        if world.version.is_empty() {
+                            horizon_core::VANILLA_VERSION
+                        } else {
+                            &world.version
+                        }
+                    );
+                    let (status_txt, status_col) = if world.corrupted {
+                        ("Corrupted data", ACCENT_RED)
                     } else if world.locked {
-                        ("World is currently locked", ACCENT_RED)
-                    } else if let Some(incomp) = &world.incompatible {
-                        let _ = incomp;
-                        ("Incompatible world version", ACCENT_AMBER)
+                        ("World is locked", ACCENT_RED)
+                    } else if world.incompatible.is_some() {
+                        ("Incompatible version", ACCENT_AMBER)
                     } else if world.file_fixing || world.downgrade {
-                        ("World needs upgrade/backup", ACCENT_AMBER)
+                        ("Needs upgrade", ACCENT_AMBER)
                     } else {
-                        (
-                            &*format!(
-                                "Minecraft {}",
-                                if world.version.is_empty() {
-                                    horizon_core::VANILLA_VERSION
-                                } else {
-                                    &world.version
-                                }
-                            ),
-                            TEXT_MUTED,
-                        )
+                        (ver_fallback.as_str(), TEXT_MUTED)
                     };
-                    let (st_fit, ss) = self.fit_text_width(status_line.0, tw_avail, 0.82);
+                    let (st_fit, ss) = self.fit_text_width(status_txt, tw_avail, 0.8);
                     batch.text_scaled(
                         &self.gui.atlas,
                         &st_fit,
                         tx,
-                        pill_y + 31.0,
+                        div_y + 30.0,
                         ss,
-                        status_line.1,
+                        status_col,
                         true,
                     );
                 } else {
-                    self.draw_stone_panel(batch, [cx, cy, card_w, 72.0]);
+                    self.draw_stone_panel(batch, [ix, body_y, inner_w, body_h]);
                     let msg = "No worlds yet — tap + New below to begin";
-                    let mw = HudBatch::text_width(&self.gui.atlas, msg) * 0.95;
+                    let mw = HudBatch::text_width(&self.gui.atlas, msg) * 0.92;
                     batch.text_scaled(
                         &self.gui.atlas,
                         msg,
-                        cx + (card_w - mw) * 0.5,
-                        cy + 32.0,
-                        0.95,
+                        ix + (inner_w - mw) * 0.5,
+                        body_y + (body_h - 8.0) * 0.5,
+                        0.92,
                         TEXT_WHITE,
                         true,
                     );
                 }
-                let hint = "Select a world below, or double-tap to launch";
-                let hw = HudBatch::text_width(&self.gui.atlas, hint) * 0.82;
+                let hint = "Select a world below, or double-tap to play";
+                let (h_fit, hs) = self.fit_text_width(hint, inner_w, 0.82);
                 batch.text_scaled(
                     &self.gui.atlas,
-                    hint,
-                    (w - hw) * 0.5,
-                    h - 11.0,
-                    0.82,
+                    &h_fit,
+                    ix + 1.0,
+                    oy + outer_h - panel_pad - 8.0,
+                    hs,
+                    panel_hint_col,
+                    false,
+                );
+            }
+            Some(BottomTitleKind::Edit) => {
+                let Some(title) = self.title.as_ref() else {
+                    return;
+                };
+                let Mode::Edit { world, name, .. } = &title.mode else {
+                    return;
+                };
+
+                let outer_w = (w - 24.0).clamp(280.0, 444.0);
+                let inner_w = outer_w - panel_pad * 2.0;
+                let head_h = 15.0;
+                let foot_h = 12.0;
+                let body_h = (h - 72.0).clamp(108.0, 152.0);
+                let outer_h = (panel_pad * 2.0 + head_h + body_h + foot_h + 6.0).min(h - 14.0);
+                let ox = ((w - outer_w) * 0.5).floor();
+                let oy = ((h - outer_h) * 0.5).floor();
+                self.draw_title_lce_panel(batch, [ox, oy, outer_w, outer_h]);
+
+                let ix = ox + panel_pad;
+                let hy = oy + panel_pad;
+                let (crumb_fit, cs) =
+                    self.fit_text_width("Home > Singleplayer > Edit World", inner_w - 4.0, 1.0);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &crumb_fit,
+                    ix + 1.0,
+                    hy + 2.0,
+                    cs,
+                    panel_title_col,
+                    false,
+                );
+
+                let body_y = hy + head_h + 1.0;
+                let gap = 7.0;
+                let (mode_lbl, mode_col) = Self::game_mode_badge(world.game_mode, world.hardcore);
+                let icon_pad = 4.0;
+                let right_min_w = 132.0;
+                let ideal_preview_h = (body_h - icon_pad * 2.0).max(54.0);
+                let max_left_w = (inner_w - gap - right_min_w).max(96.0);
+                let left_w = (ideal_preview_h * 16.0 / 9.0 + icon_pad * 2.0).min(max_left_w);
+                let right_x = ix + left_w + gap;
+                let right_w = (inner_w - left_w - gap).max(right_min_w);
+                self.draw_stone_panel(batch, [ix, body_y, left_w, body_h]);
+                self.draw_stone_panel(batch, [right_x, body_y, right_w, body_h]);
+
+                let preview_w = (left_w - icon_pad * 2.0).max(32.0);
+                let preview_h = (preview_w * 9.0 / 16.0).min(body_h - icon_pad * 2.0);
+                let preview_x = (ix + (left_w - preview_w) * 0.5).floor();
+                let preview_y = (body_y + (body_h - preview_h) * 0.5).floor();
+                batch.fill(
+                    &self.gui.atlas,
+                    preview_x,
+                    preview_y,
+                    preview_w,
+                    preview_h,
+                    rgba(12, 12, 14, 255),
+                );
+                if !title.draw_world_preview_at(
+                    &self.gui.atlas,
+                    batch,
+                    world,
+                    preview_x,
+                    preview_y,
+                    preview_w,
+                    preview_h,
+                ) {
+                    let icon_sz = (preview_h - 10.0).clamp(32.0, preview_w - 8.0);
+                    let icon_x = (preview_x + (preview_w - icon_sz) * 0.5).floor();
+                    let icon_y = (preview_y + (preview_h - icon_sz) * 0.5).floor();
+                    title.draw_world_icon_at(
+                        &self.gui.atlas,
+                        batch,
+                        world,
+                        0,
+                        icon_x,
+                        icon_y,
+                        icon_sz,
+                    );
+                }
+
+                let tx = right_x + 8.0;
+                let tw_avail = (right_w - 16.0).max(60.0);
+                let display_name = if name.is_empty() {
+                    "(Unnamed)"
+                } else {
+                    name.as_str()
+                };
+                let (wname, wscale) = self.fit_text_width(display_name, tw_avail, 1.05);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &wname,
+                    tx,
+                    body_y + 8.0,
+                    wscale,
+                    if name.is_empty() {
+                        TEXT_MUTED
+                    } else {
+                        TEXT_WHITE
+                    },
+                    true,
+                );
+
+                let pill_y = body_y + 23.0;
+                let mpw = HudBatch::text_width(&self.gui.atlas, mode_lbl) * 0.8 + 9.0;
+                self.draw_title_card(
+                    batch,
+                    [tx, pill_y, mpw, 13.0],
+                    rgba(20, 20, 24, 255),
+                    mode_col,
+                    None,
+                );
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    mode_lbl,
+                    tx + 4.5,
+                    pill_y + 3.0,
+                    0.8,
+                    mode_col,
+                    true,
+                );
+                if world.commands {
+                    let cmd_x = tx + mpw + 4.0;
+                    let cmd_lbl = "Commands";
+                    let cmw = HudBatch::text_width(&self.gui.atlas, cmd_lbl) * 0.78 + 8.0;
+                    if cmd_x + cmw < right_x + right_w - 6.0 {
+                        self.draw_title_card(
+                            batch,
+                            [cmd_x, pill_y, cmw, 13.0],
+                            rgba(20, 20, 24, 255),
+                            BORDER_SOFT,
+                            None,
+                        );
+                        batch.text_scaled(
+                            &self.gui.atlas,
+                            cmd_lbl,
+                            cmd_x + 4.0,
+                            pill_y + 3.0,
+                            0.78,
+                            TEXT_MUTED,
+                            true,
+                        );
+                    }
+                }
+
+                let div_y = pill_y + 18.0;
+                batch.fill(
+                    &self.gui.atlas,
+                    tx,
+                    div_y,
+                    tw_avail,
+                    1.0,
+                    rgba(64, 64, 68, 255),
+                );
+                let date: chrono::DateTime<chrono::Local> = world.modified.into();
+                let date_txt = date.format("%Y-%m-%d %H:%M").to_string();
+                let (date_fit, ds) = self.fit_text_width(&date_txt, tw_avail, 0.8);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &date_fit,
+                    tx,
+                    div_y + 6.0,
+                    ds,
                     TEXT_MUTED,
                     true,
+                );
+                let folder_txt = format!("Folder: {}", world.folder);
+                let (folder_fit, fs) = self.fit_text_width(&folder_txt, tw_avail, 0.8);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &folder_fit,
+                    tx,
+                    div_y + 18.0,
+                    fs,
+                    TEXT_MUTED,
+                    true,
+                );
+                let ver_txt = format!(
+                    "Minecraft {}",
+                    if world.version.is_empty() {
+                        horizon_core::VANILLA_VERSION
+                    } else {
+                        &world.version
+                    }
+                );
+                let (v_fit, vs) = self.fit_text_width(&ver_txt, tw_avail, 0.8);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &v_fit,
+                    tx,
+                    div_y + 30.0,
+                    vs,
+                    TEXT_MUTED,
+                    true,
+                );
+
+                let hint = "Edit world name and manage backups below";
+                let (h_fit, hs) = self.fit_text_width(hint, inner_w, 0.82);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &h_fit,
+                    ix + 1.0,
+                    oy + outer_h - panel_pad - 8.0,
+                    hs,
+                    panel_hint_col,
+                    false,
                 );
             }
             Some(BottomTitleKind::Create) => {
                 if self.shulkds_osk_open() {
-                    batch.text_scaled(
-                        &self.gui.atlas,
-                        "HOME  >  SINGLEPLAYER  >  CREATE WORLD",
-                        8.0,
-                        5.0,
-                        0.85,
-                        TEXT_MUTED,
-                        true,
-                    );
-                    let panel_w = (w - 32.0).clamp(240.0, 340.0);
-                    let panel_h = (h - 28.0).clamp(168.0, 224.0);
-                    let cx = ((w - panel_w) * 0.5).floor();
-                    let cy = ((h - panel_h) * 0.5 + 4.0).floor();
-                    self.draw_stone_panel(batch, [cx, cy, panel_w, panel_h]);
+                    let outer_w = (w - 30.0).clamp(260.0, 380.0);
+                    let outer_h = (h - 18.0).clamp(182.0, 238.0);
+                    let ox = ((w - outer_w) * 0.5).floor();
+                    let oy = ((h - outer_h) * 0.5).floor();
+                    self.draw_title_lce_panel(batch, [ox, oy, outer_w, outer_h]);
                     self.sync_title_mode_tag(2);
                     self.shulkds_title.hits.clear();
                     self.shulkds_title.scroll_rect = None;
                     self.shulkds_title.max_scroll = 0.0;
-                    self.shulkds_title.top_create_origin = Some((cx, cy));
-                    self.draw_bottom_title_create(batch, cx, cy, panel_w, panel_h);
+                    self.shulkds_title.top_create_origin = Some((ox, oy));
+                    self.draw_bottom_title_create(batch, ox, oy, outer_w, outer_h);
                     return;
                 }
                 let Some(title) = self.title.as_ref() else {
@@ -920,15 +1339,6 @@ impl Game<'_> {
                 else {
                     return;
                 };
-                batch.text_scaled(
-                    &self.gui.atlas,
-                    "HOME  >  SINGLEPLAYER  >  CREATE WORLD",
-                    8.0,
-                    5.0,
-                    0.85,
-                    TEXT_MUTED,
-                    true,
-                );
 
                 let (mode_lbl, mode_col) =
                     Self::game_mode_badge(if *creative { 1 } else { 0 }, options.hardcore);
@@ -939,41 +1349,62 @@ impl Game<'_> {
                 );
                 let preset_lbl = Self::world_preset_label(options.world_type);
 
-                let card_w = (w - 40.0).min(336.0);
-                let card_h = (h - 68.0).clamp(96.0, 128.0);
-                let cx = ((w - card_w) * 0.5).floor();
-                let cy = ((h - card_h) * 0.5).floor();
-                self.draw_stone_panel(batch, [cx, cy, card_w, card_h]);
+                let outer_w = (w - 30.0).clamp(280.0, 428.0);
+                let inner_w = outer_w - panel_pad * 2.0;
+                let head_h = 15.0;
+                let foot_h = 12.0;
+                let body_h = (h - 76.0).clamp(96.0, 124.0);
+                let outer_h = (panel_pad * 2.0 + head_h + body_h + foot_h + 6.0).min(h - 14.0);
+                let ox = ((w - outer_w) * 0.5).floor();
+                let oy = ((h - outer_h) * 0.5).floor();
+                self.draw_title_lce_panel(batch, [ox, oy, outer_w, outer_h]);
 
+                let ix = ox + panel_pad;
+                let hy = oy + panel_pad;
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    "Home > Singleplayer > Create World",
+                    ix + 1.0,
+                    hy + 2.0,
+                    1.0,
+                    panel_title_col,
+                    false,
+                );
+
+                let body_y = hy + head_h + 1.0;
+                self.draw_stone_panel(batch, [ix, body_y, inner_w, body_h]);
+
+                let tx = ix + 10.0;
+                let tw_avail = (inner_w - 20.0).max(80.0);
                 let disp_name = if name.trim().is_empty() {
                     "New World"
                 } else {
                     name.as_str()
                 };
-                let (nm_fit, ns) = self.fit_text_width(disp_name, card_w - 28.0, 1.40);
+                let (nm_fit, ns) = self.fit_text_width(disp_name, tw_avail, 1.25);
                 batch.text_scaled(
                     &self.gui.atlas,
                     &nm_fit,
-                    cx + 14.0,
-                    cy + 12.0,
+                    tx,
+                    body_y + 9.0,
                     ns,
                     TEXT_WHITE,
                     true,
                 );
 
-                let badge_y = cy + 32.0;
+                let badge_y = body_y + 27.0;
                 let bw1 = HudBatch::text_width(&self.gui.atlas, mode_lbl) * 0.85 + 12.0;
                 self.draw_title_card(
                     batch,
-                    [cx + 14.0, badge_y, bw1, 14.0],
-                    rgba(36, 36, 38, 240),
+                    [tx, badge_y, bw1, 14.0],
+                    rgba(20, 20, 24, 255),
                     mode_col,
                     None,
                 );
                 batch.text_scaled(
                     &self.gui.atlas,
                     mode_lbl,
-                    cx + 20.0,
+                    tx + 6.0,
                     badge_y + 3.0,
                     0.85,
                     mode_col,
@@ -983,19 +1414,29 @@ impl Game<'_> {
                 let bw2 = HudBatch::text_width(&self.gui.atlas, &diff_lbl) * 0.85 + 12.0;
                 self.draw_title_card(
                     batch,
-                    [cx + 18.0 + bw1, badge_y, bw2, 14.0],
-                    rgba(36, 36, 38, 240),
+                    [tx + bw1 + 5.0, badge_y, bw2, 14.0],
+                    rgba(20, 20, 24, 255),
                     BORDER_SOFT,
                     None,
                 );
                 batch.text_scaled(
                     &self.gui.atlas,
                     &diff_lbl,
-                    cx + 24.0 + bw1,
+                    tx + bw1 + 11.0,
                     badge_y + 3.0,
                     0.85,
                     TEXT_WHITE,
                     true,
+                );
+
+                let div_y = badge_y + 19.0;
+                batch.fill(
+                    &self.gui.atlas,
+                    tx,
+                    div_y,
+                    tw_avail,
+                    1.0,
+                    rgba(64, 64, 68, 255),
                 );
 
                 let seed_txt = if seed.trim().is_empty() {
@@ -1006,18 +1447,18 @@ impl Game<'_> {
                 batch.text_scaled(
                     &self.gui.atlas,
                     &format!("World Type: {preset_lbl}"),
-                    cx + 14.0,
-                    cy + 54.0,
-                    0.90,
+                    tx,
+                    div_y + 6.0,
+                    0.88,
                     TEXT_WHITE,
                     true,
                 );
-                let (sd_fit, ss) = self.fit_text_width(&seed_txt, card_w - 28.0, 0.88);
+                let (sd_fit, ss) = self.fit_text_width(&seed_txt, tw_avail, 0.84);
                 batch.text_scaled(
                     &self.gui.atlas,
                     &sd_fit,
-                    cx + 14.0,
-                    cy + 67.0,
+                    tx,
+                    div_y + 18.0,
                     ss,
                     TEXT_MUTED,
                     true,
@@ -1039,27 +1480,27 @@ impl Game<'_> {
                     "No Bonus"
                 };
                 let flags = format!("{cmds}  ·  {structs}  ·  {bonus}");
-                let (fl_fit, fs) = self.fit_text_width(&flags, card_w - 28.0, 0.82);
+                let (fl_fit, fs) = self.fit_text_width(&flags, tw_avail, 0.82);
                 batch.text_scaled(
                     &self.gui.atlas,
                     &fl_fit,
-                    cx + 14.0,
-                    cy + card_h - 19.0,
+                    tx,
+                    body_y + body_h - 15.0,
                     fs,
                     ACCENT_BLUE,
                     true,
                 );
 
-                let hint = "Configure options on the bottom touch screen";
-                let hw = HudBatch::text_width(&self.gui.atlas, hint) * 0.82;
+                let hint = "Configure world options on the bottom screen";
+                let (h_fit, hs) = self.fit_text_width(hint, inner_w, 0.82);
                 batch.text_scaled(
                     &self.gui.atlas,
-                    hint,
-                    (w - hw) * 0.5,
-                    h - 11.0,
-                    0.82,
-                    TEXT_MUTED,
-                    true,
+                    &h_fit,
+                    ix + 1.0,
+                    oy + outer_h - panel_pad - 8.0,
+                    hs,
+                    panel_hint_col,
+                    false,
                 );
             }
             Some(BottomTitleKind::MultiplayerList) => {
@@ -1080,32 +1521,37 @@ impl Game<'_> {
                 let summaries = screen.list_summaries();
                 let sel = screen.selected_row();
 
+                let outer_w = (w - 30.0).clamp(280.0, 428.0);
+                let inner_w = outer_w - panel_pad * 2.0;
+                let head_h = 15.0;
+                let foot_h = 12.0;
+                let body_h = (h - 76.0).clamp(92.0, 124.0);
+                let outer_h = (panel_pad * 2.0 + head_h + body_h + foot_h + 6.0).min(h - 14.0);
+                let ox = ((w - outer_w) * 0.5).floor();
+                let oy = ((h - outer_h) * 0.5).floor();
+                self.draw_title_lce_panel(batch, [ox, oy, outer_w, outer_h]);
+
+                let ix = ox + panel_pad;
+                let hy = oy + panel_pad;
+                let server_word = if summaries.len() == 1 {
+                    "Server"
+                } else {
+                    "Servers"
+                };
+                let crumb = format!("Home > Multiplayer  ({} {server_word})", summaries.len());
+                let (crumb_fit, cs) = self.fit_text_width(&crumb, inner_w - 4.0, 1.0);
                 batch.text_scaled(
                     &self.gui.atlas,
-                    "HOME  >  MULTIPLAYER",
-                    8.0,
-                    5.0,
-                    0.85,
-                    TEXT_MUTED,
-                    true,
-                );
-                let scan_lbl = format!("{} Listed", summaries.len());
-                let sw = HudBatch::text_width(&self.gui.atlas, &scan_lbl) * 0.85;
-                batch.text_scaled(
-                    &self.gui.atlas,
-                    &scan_lbl,
-                    w - sw - 8.0,
-                    5.0,
-                    0.85,
-                    ACCENT_BLUE,
-                    true,
+                    &crumb_fit,
+                    ix + 1.0,
+                    hy + 2.0,
+                    cs,
+                    panel_title_col,
+                    false,
                 );
 
-                let card_w = (w - 36.0).min(340.0);
-                let card_h = (h - 68.0).clamp(92.0, 126.0);
-                let cx = ((w - card_w) * 0.5).floor();
-                let cy = ((h - card_h) * 0.5).floor();
-
+                let body_y = hy + head_h + 1.0;
+                let gap = 7.0;
                 if let Some(idx) = sel
                     && let Some(srv) = summaries.get(idx)
                 {
@@ -1118,29 +1564,26 @@ impl Game<'_> {
                     } else {
                         ACCENT_RED
                     };
-                    self.draw_stone_panel(batch, [cx, cy, card_w, card_h]);
+                    let left_w = body_h.clamp(76.0, 114.0);
+                    let right_x = ix + left_w + gap;
+                    let right_w = (inner_w - left_w - gap).max(110.0);
+                    self.draw_stone_panel(batch, [ix, body_y, left_w, body_h]);
+                    self.draw_stone_panel(batch, [right_x, body_y, right_w, body_h]);
 
-                    let icon_sz = (card_h - 32.0).clamp(42.0, 58.0);
-                    let ix = cx + 14.0;
-                    let iy = cy + (card_h - icon_sz) * 0.5;
-                    batch.fill(
-                        &self.gui.atlas,
-                        ix - 2.0,
-                        iy - 2.0,
-                        icon_sz + 4.0,
-                        icon_sz + 4.0,
-                        BORDER_DARK,
-                    );
-                    screen.draw_row_icon(&self.gui.atlas, batch, idx, ix, iy, icon_sz);
+                    let icon_pad = 6.0;
+                    let icon_sz = (left_w - icon_pad * 2.0).min(body_h - icon_pad * 2.0);
+                    let icon_x = ix + (left_w - icon_sz) * 0.5;
+                    let icon_y = body_y + (body_h - icon_sz) * 0.5;
+                    screen.draw_row_icon(&self.gui.atlas, batch, idx, icon_x, icon_y, icon_sz);
 
-                    let tx = ix + icon_sz + 14.0;
-                    let tw_avail = (cx + card_w - 12.0 - tx).max(60.0);
-                    let (sname, sscale) = self.fit_text_width(&srv.name, tw_avail, 1.35);
+                    let tx = right_x + 9.0;
+                    let tw_avail = (right_w - 18.0).max(60.0);
+                    let (sname, sscale) = self.fit_text_width(&srv.name, tw_avail, 1.15);
                     batch.text_scaled(
                         &self.gui.atlas,
                         &sname,
                         tx,
-                        iy + 2.0,
+                        body_y + 8.0,
                         sscale,
                         TEXT_WHITE,
                         true,
@@ -1157,12 +1600,12 @@ impl Game<'_> {
                     } else {
                         "Offline".to_owned()
                     };
-                    let pill_y = iy + 20.0;
+                    let pill_y = body_y + 24.0;
                     let spw = HudBatch::text_width(&self.gui.atlas, &status_txt) * 0.85 + 10.0;
                     self.draw_title_card(
                         batch,
                         [tx, pill_y, spw, 13.0],
-                        rgba(36, 36, 38, 240),
+                        rgba(20, 20, 24, 255),
                         accent,
                         None,
                     );
@@ -1179,16 +1622,28 @@ impl Game<'_> {
                     if let Some((online, max)) = srv.players {
                         let p_txt = format!("{online}/{max} players");
                         let px_pos = tx + spw + 6.0;
+                        let p_avail = (right_x + right_w - 8.0 - px_pos).max(20.0);
+                        let (pf, ps) = self.fit_text_width(&p_txt, p_avail, 0.82);
                         batch.text_scaled(
                             &self.gui.atlas,
-                            &p_txt,
+                            &pf,
                             px_pos,
                             pill_y + 3.0,
-                            0.85,
+                            ps,
                             TEXT_WHITE,
                             true,
                         );
                     }
+
+                    let div_y = pill_y + 18.0;
+                    batch.fill(
+                        &self.gui.atlas,
+                        tx,
+                        div_y,
+                        tw_avail,
+                        1.0,
+                        rgba(64, 64, 68, 255),
+                    );
 
                     let motd_clean = srv.motd.replace('\n', " ");
                     let (motd_fit, ms) = self.fit_text_width(&motd_clean, tw_avail, 0.82);
@@ -1196,7 +1651,7 @@ impl Game<'_> {
                         &self.gui.atlas,
                         &motd_fit,
                         tx,
-                        pill_y + 19.0,
+                        div_y + 6.0,
                         ms,
                         TEXT_MUTED,
                         true,
@@ -1208,55 +1663,71 @@ impl Game<'_> {
                             &self.gui.atlas,
                             &addr_fit,
                             tx,
-                            pill_y + 31.0,
+                            div_y + 19.0,
                             as_s,
                             TEXT_MUTED,
                             true,
                         );
                     }
                 } else {
-                    self.draw_stone_panel(batch, [cx, cy, card_w, 72.0]);
+                    self.draw_stone_panel(batch, [ix, body_y, inner_w, body_h]);
                     let msg = "No servers saved — tap + Add or Direct below";
-                    let mw = HudBatch::text_width(&self.gui.atlas, msg) * 0.92;
+                    let mw = HudBatch::text_width(&self.gui.atlas, msg) * 0.90;
                     batch.text_scaled(
                         &self.gui.atlas,
                         msg,
-                        cx + (card_w - mw) * 0.5,
-                        cy + 32.0,
-                        0.92,
+                        ix + (inner_w - mw) * 0.5,
+                        body_y + (body_h - 8.0) * 0.5,
+                        0.90,
                         TEXT_WHITE,
                         true,
                     );
                 }
-                let hint = "Select a server below or tap Direct Connection";
-                let hw = HudBatch::text_width(&self.gui.atlas, hint) * 0.82;
+                let hint = "Select a server below, or tap Direct Connection";
+                let (h_fit, hs) = self.fit_text_width(hint, inner_w, 0.82);
                 batch.text_scaled(
                     &self.gui.atlas,
-                    hint,
-                    (w - hw) * 0.5,
-                    h - 11.0,
-                    0.82,
-                    TEXT_MUTED,
-                    true,
+                    &h_fit,
+                    ix + 1.0,
+                    oy + outer_h - panel_pad - 8.0,
+                    hs,
+                    panel_hint_col,
+                    false,
                 );
             }
             Some(BottomTitleKind::MultiplayerWarning) => {
-                let card_w = (w - 48.0).min(336.0);
-                let card_h = (h - 60.0).clamp(96.0, 136.0);
-                let cx = ((w - card_w) * 0.5).floor();
-                let cy = ((h - card_h) * 0.5).floor();
-                self.draw_stone_panel(batch, [cx, cy, card_w, card_h]);
+                let outer_w = (w - 30.0).clamp(280.0, 428.0);
+                let inner_w = outer_w - panel_pad * 2.0;
+                let outer_h = (h - 56.0).clamp(112.0, 152.0);
+                let ox = ((w - outer_w) * 0.5).floor();
+                let oy = ((h - outer_h) * 0.5).floor();
+                self.draw_title_lce_panel(batch, [ox, oy, outer_w, outer_h]);
+
+                let ix = ox + panel_pad;
+                let hy = oy + panel_pad;
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    "Home > Multiplayer > Caution",
+                    ix + 1.0,
+                    hy + 2.0,
+                    1.0,
+                    panel_title_col,
+                    false,
+                );
+                let card_y = hy + 16.0;
+                let card_h = (oy + outer_h - panel_pad - card_y).max(60.0);
+                self.draw_stone_panel(batch, [ix, card_y, inner_w, card_h]);
                 let hdr = lang::get_or(
                     "multiplayerWarning.header",
                     "Caution: Third-Party Online Play",
                 );
-                let hw = HudBatch::text_width(&self.gui.atlas, &hdr) * 1.05;
+                let (hf, hs) = self.fit_text_width(&hdr, inner_w - 20.0, 1.0);
                 batch.text_scaled(
                     &self.gui.atlas,
-                    &hdr,
-                    cx + (card_w - hw) * 0.5,
-                    cy + 12.0,
-                    1.05,
+                    &hf,
+                    ix + 10.0,
+                    card_y + 9.0,
+                    hs,
                     ACCENT_AMBER,
                     true,
                 );
@@ -1265,14 +1736,18 @@ impl Game<'_> {
                     "Online play is offered by third-party servers that are not owned, operated, or supervised by Mojang Studios or Microsoft.",
                 );
                 let msg_text = horizon_client::text::Text::literal(msg);
-                let lines = self.gui.atlas.font.split(&msg_text, (card_w - 24.0) / 0.85);
+                let lines = self
+                    .gui
+                    .atlas
+                    .font
+                    .split(&msg_text, (inner_w - 20.0) / 0.85);
                 for (i, line) in lines.into_iter().take(5).enumerate() {
                     let s = line.plain();
                     batch.text_scaled(
                         &self.gui.atlas,
                         &s,
-                        cx + 12.0,
-                        cy + 30.0 + i as f32 * 10.0,
+                        ix + 10.0,
+                        card_y + 25.0 + i as f32 * 10.5,
                         0.85,
                         TEXT_WHITE,
                         true,
@@ -1298,6 +1773,7 @@ impl Game<'_> {
             match kind {
                 BottomTitleKind::Main => 0,
                 BottomTitleKind::Select => 1,
+                BottomTitleKind::Edit => 9,
                 BottomTitleKind::Create => 2,
                 BottomTitleKind::MultiplayerList => 3,
                 BottomTitleKind::MultiplayerWarning => 4,
@@ -1330,12 +1806,18 @@ impl Game<'_> {
             }
         }
 
-        // Official Minecraft tiled dark Dirt menu backdrop
-        if self.gui.atlas.sprites.contains_key("block/dirt") {
+        // Official Minecraft tiled dark block menu backdrop
+        let backdrop = self.settings.extras.shulkds_backdrop.sprite();
+        let sprite = if self.gui.atlas.sprites.contains_key(backdrop) {
+            backdrop
+        } else {
+            "block/dirt"
+        };
+        if self.gui.atlas.sprites.contains_key(sprite) {
             ui::tiled(
                 batch,
                 &self.gui.atlas,
-                "block/dirt",
+                sprite,
                 bx,
                 by,
                 bw,
@@ -1360,6 +1842,7 @@ impl Game<'_> {
         match kind {
             BottomTitleKind::Main => self.draw_bottom_title_main(batch, bx, by, bw, bh),
             BottomTitleKind::Select => self.draw_bottom_title_select(batch, bx, by, bw, bh),
+            BottomTitleKind::Edit => self.draw_bottom_title_edit(batch, bx, by, bw, bh),
             BottomTitleKind::Create => self.draw_bottom_title_create(batch, bx, by, bw, bh),
             BottomTitleKind::MultiplayerList => {
                 self.draw_bottom_title_multiplayer(batch, bx, by, bw, bh)
@@ -1385,7 +1868,7 @@ impl Game<'_> {
             &self.gui.atlas,
             &ver_hdr,
             ix + 2.0,
-            hdr_y + 6.0,
+            hdr_y + (hdr_h - 8.0 * 0.92) * 0.5,
             0.92,
             TEXT_MUTED,
             true,
@@ -1493,11 +1976,25 @@ impl Game<'_> {
         let u_gap = 4.0;
         let uw = ((iw - u_gap * 3.0) / 4.0).floor();
         let last_uw = (iw - (uw + u_gap) * 3.0).max(uw);
-        self.draw_title_pill_btn(
+        self.draw_title_tinted_pill_btn(
             batch,
             bx,
             by,
             [ix, util_y, uw, util_h],
+            "ShulkDS",
+            [
+                rgba(204, 108, 255, 255),
+                rgba(232, 148, 255, 255),
+                rgba(168, 72, 235, 255),
+                ACCENT_VIOLET,
+            ],
+            HitAct::MainShulkSettings,
+        );
+        self.draw_title_pill_btn(
+            batch,
+            bx,
+            by,
+            [ix + uw + u_gap, util_y, uw, util_h],
             "Language",
             None,
             true,
@@ -1508,33 +2005,25 @@ impl Game<'_> {
             batch,
             bx,
             by,
-            [ix + uw + u_gap, util_y, uw, util_h],
+            [ix + (uw + u_gap) * 2.0, util_y, uw, util_h],
             "Access.",
             None,
             true,
             false,
             HitAct::MainAccess,
         );
-        self.draw_title_pill_btn(
-            batch,
-            bx,
-            by,
-            [ix + (uw + u_gap) * 2.0, util_y, uw, util_h],
-            "Credits",
-            None,
-            true,
-            false,
-            HitAct::MainCredits,
-        );
-        self.draw_title_pill_btn(
+        self.draw_title_tinted_pill_btn(
             batch,
             bx,
             by,
             [ix + (uw + u_gap) * 3.0, util_y, last_uw, util_h],
             "Quit",
-            Some(ACCENT_RED),
-            true,
-            false,
+            [
+                rgba(226, 76, 76, 255),
+                rgba(255, 118, 118, 255),
+                rgba(186, 56, 56, 255),
+                ACCENT_RED,
+            ],
             HitAct::MainQuit,
         );
     }
@@ -1560,7 +2049,7 @@ impl Game<'_> {
             .iter()
             .filter(|h| h.focusable)
             .count();
-        let focused = self.shulkds_title.focus_idx == focus_ordinal && enabled;
+        let focused = self.shulkds_title.focus_idx == focus_ordinal;
         self.shulkds_title.hits.push(HitItem {
             rect: [rect[0] - bx, rect[1] - by, rect[2], rect[3]],
             act,
@@ -1651,6 +2140,186 @@ impl Game<'_> {
         );
     }
 
+    fn draw_bottom_title_edit(&mut self, batch: &mut HudBatch, bx: f32, by: f32, bw: f32, bh: f32) {
+        let Some(title) = self.title.as_ref() else {
+            return;
+        };
+        let Mode::Edit {
+            world,
+            name,
+            focused: name_focused,
+        } = &title.mode
+        else {
+            return;
+        };
+        let folder = world.folder.clone();
+        let name = name.clone();
+        let name_focused = *name_focused;
+        let has_icon = title.has_world_icon_or_preview(&folder);
+        let can_save = !name.trim().is_empty();
+
+        let outer_pad = 6.0;
+        let panel_pad = 8.0;
+        let recess_pad = 7.0;
+        let ox = bx + outer_pad;
+        let oy = by + outer_pad;
+        let ow = (bw - outer_pad * 2.0).max(160.0);
+        let oh = (bh - outer_pad * 2.0).max(140.0);
+        self.draw_title_lce_panel(batch, [ox, oy, ow, oh]);
+
+        let ix = ox + panel_pad;
+        let iw = (ow - panel_pad * 2.0).max(120.0);
+        let hy = oy + panel_pad;
+
+        let hdr = "Edit World";
+        let hw = HudBatch::text_width(&self.gui.atlas, hdr);
+        batch.text_scaled(
+            &self.gui.atlas,
+            hdr,
+            ix + (iw - hw) * 0.5,
+            hy + 3.0,
+            1.0,
+            rgba(52, 52, 56, 255),
+            false,
+        );
+
+        let foot_h = 20.0;
+        let foot_y = oy + oh - panel_pad - foot_h;
+        let recess_y = hy + 17.0;
+        let recess_h = (foot_y - 6.0 - recess_y).max(80.0);
+        self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+
+        let gx = ix + recess_pad;
+        let gy = recess_y + recess_pad;
+        let gw = (iw - recess_pad * 2.0).max(80.0);
+        let gh = (recess_h - recess_pad * 2.0).max(60.0);
+
+        // 4 evenly spaced rows inside the recessed well:
+        // Row 0: World Name field
+        // Row 1: Reset Icon | Make Backup
+        // Row 2: World Folder | Backups Folder
+        // Row 3: Optimize World | Mods
+        // Row 4: Copy World | Delete World
+        let gap = 5.0;
+        let lbl_h = 10.0;
+        let field_h = 18.0;
+        let name_y = gy + lbl_h;
+
+        batch.text_scaled(
+            &self.gui.atlas,
+            "World Name",
+            gx + 1.0,
+            gy + 1.0,
+            0.78,
+            rgba(232, 232, 236, 255),
+            true,
+        );
+
+        let name_ord = self
+            .shulkds_title
+            .hits
+            .iter()
+            .filter(|h| h.focusable)
+            .count();
+        let name_pad_focused = self.shulkds_title.focus_idx == name_ord;
+        let caret = if name_focused { "|" } else { "" };
+        let name_disp = format!("{name}{caret}");
+        self.draw_text_field_box(
+            batch,
+            [gx, name_y, gw, field_h],
+            name_focused || name_pad_focused,
+        );
+        let (name_fit, ns) = self.fit_text_width(&name_disp, (gw - 12.0).max(20.0), 0.92);
+        batch.text_scaled(
+            &self.gui.atlas,
+            &name_fit,
+            gx + 6.0,
+            name_y + (field_h - 8.0 * ns) * 0.5,
+            ns,
+            TEXT_WHITE,
+            true,
+        );
+        self.shulkds_title.hits.push(HitItem {
+            rect: [gx - bx, name_y - by, gw, field_h],
+            act: HitAct::EditFocusName,
+            enabled: true,
+            focusable: true,
+        });
+
+        let grid_y = name_y + field_h + 7.0;
+        let grid_h = (gy + gh - grid_y).max(40.0);
+        let row_h = ((grid_h - gap * 3.0) / 4.0).clamp(15.0, 22.0);
+        let col_w = ((gw - gap) * 0.5).floor();
+        let rows: [[(&str, bool, HitAct, Option<u32>); 2]; 3] = [
+            [
+                ("Reset Icon", has_icon, HitAct::EditButton(30), None),
+                ("Make Backup", true, HitAct::EditButton(32), None),
+            ],
+            [
+                ("World Folder", true, HitAct::EditButton(31), None),
+                ("Backups Folder", true, HitAct::EditButton(33), None),
+            ],
+            [
+                ("Optimize World", true, HitAct::EditButton(34), None),
+                ("Copy World", true, HitAct::EditButton(37), None),
+            ],
+        ];
+        for (r, pair) in rows.iter().enumerate() {
+            let ry = grid_y + r as f32 * (row_h + gap);
+            for (c, (label, enabled, act, accent)) in pair.iter().enumerate() {
+                let cx = if c == 0 { gx } else { gx + col_w + gap };
+                let cw = if c == 0 { col_w } else { gx + gw - cx };
+                self.draw_title_pill_btn(
+                    batch,
+                    bx,
+                    by,
+                    [cx, ry, cw, row_h],
+                    label,
+                    *accent,
+                    *enabled,
+                    false,
+                    *act,
+                );
+            }
+        }
+        self.draw_title_pill_btn(
+            batch,
+            bx,
+            by,
+            [gx, grid_y + 3.0 * (row_h + gap), gw, row_h],
+            "Delete World",
+            Some(ACCENT_RED),
+            true,
+            false,
+            HitAct::EditButton(38),
+        );
+
+        // Bottom footer: Cancel | Save
+        let btn_w = ((iw - gap) * 0.5).floor();
+        self.draw_title_pill_btn(
+            batch,
+            bx,
+            by,
+            [ix, foot_y, btn_w, foot_h],
+            "Cancel",
+            None,
+            true,
+            false,
+            HitAct::EditButton(36),
+        );
+        self.draw_title_pill_btn(
+            batch,
+            bx,
+            by,
+            [ix + btn_w + gap, foot_y, iw - btn_w - gap, foot_h],
+            "Save",
+            if can_save { Some(ACCENT_GREEN) } else { None },
+            can_save,
+            false,
+            HitAct::EditButton(35),
+        );
+    }
+
     fn draw_bottom_title_select(
         &mut self,
         batch: &mut HudBatch,
@@ -1659,18 +2328,30 @@ impl Game<'_> {
         bw: f32,
         bh: f32,
     ) {
-        let pad = 8.0;
-        let ix = bx + pad;
-        let iw = (bw - pad * 2.0).max(80.0);
+        let outer_pad = 6.0;
+        let panel_pad = 8.0;
+        let recess_pad = 7.0;
+        let sb_w = 5.0;
+        let sb_gap = 4.0;
+        let (ox, oy, ow, oh) = (
+            bx + outer_pad,
+            by + outer_pad,
+            (bw - outer_pad * 2.0).max(120.0),
+            (bh - outer_pad * 2.0).max(100.0),
+        );
+        self.draw_title_lce_panel(batch, [ox, oy, ow, oh]);
 
-        // Header: [< Back]  Singleplayer  [+ New]
-        let hdr_y = by + 6.0;
-        let hdr_h = 16.0;
+        let ix = ox + panel_pad;
+        let iw = (ow - panel_pad * 2.0).max(80.0);
+
+        // Pinned Header inside outer panel: [< Back]  Singleplayer  [+ New]
+        let hdr_y = oy + panel_pad;
+        let hdr_h = 18.0;
         self.draw_title_pill_btn(
             batch,
             bx,
             by,
-            [ix, hdr_y, 54.0, hdr_h],
+            [ix, hdr_y, 50.0, hdr_h],
             "< Back",
             None,
             true,
@@ -1678,20 +2359,22 @@ impl Game<'_> {
             HitAct::BackToMain,
         );
         let hdr = lang::get_or("menu.singleplayer", "Singleplayer");
-        let hw = HudBatch::text_width(&self.gui.atlas, &hdr);
-        batch.text(
+        let (hdr_fit, hs) = self.fit_text_width(&hdr, (iw - 110.0).max(40.0), 1.0);
+        let hw = HudBatch::text_width(&self.gui.atlas, &hdr_fit) * hs;
+        batch.text_scaled(
             &self.gui.atlas,
-            &hdr,
+            &hdr_fit,
             ix + (iw - hw) * 0.5,
-            hdr_y + 4.0,
-            TEXT_WHITE,
-            true,
+            hdr_y + (hdr_h - 8.0 * hs) * 0.5,
+            hs,
+            rgba(52, 52, 56, 255),
+            false,
         );
         self.draw_title_pill_btn(
             batch,
             bx,
             by,
-            [ix + iw - 58.0, hdr_y, 58.0, hdr_h],
+            [ix + iw - 52.0, hdr_y, 52.0, hdr_h],
             "+ New",
             Some(ACCENT_GREEN),
             true,
@@ -1699,10 +2382,16 @@ impl Game<'_> {
             HitAct::SelectCreate,
         );
 
-        let dock_h = 18.0;
-        let dock_y = by + bh - dock_h - 8.0;
-        let list_y = hdr_y + hdr_h + 6.0;
-        let list_h = (dock_y - 6.0 - list_y).max(40.0);
+        let dock_h = 19.0;
+        let dock_y = oy + oh - dock_h - panel_pad;
+        let recess_y = hdr_y + hdr_h + 5.0;
+        let recess_h = (dock_y - 5.0 - recess_y).max(40.0);
+        self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+
+        let list_x = ix + recess_pad;
+        let list_y = recess_y + recess_pad;
+        let list_w = (iw - recess_pad * 2.0 - sb_w - sb_gap).max(40.0);
+        let list_h = (recess_h - recess_pad * 2.0).max(24.0);
 
         let worlds_snapshot: Vec<(WorldEntry, bool)> = if let Some(title) = self.title.as_ref()
             && let Mode::Select { worlds, selected } = &title.mode
@@ -1716,34 +2405,38 @@ impl Game<'_> {
             Vec::new()
         };
 
-        let row_h = 30.0;
-        let row_gap = 4.0;
+        let row_h = 28.0;
+        let row_gap = 3.0;
         let row_step = row_h + row_gap;
-        let content_h = (worlds_snapshot.len() as f32 * row_step - row_gap).max(0.0);
+        let content_h = if worlds_snapshot.is_empty() {
+            0.0
+        } else {
+            (worlds_snapshot.len() as f32 * row_step - row_gap).max(0.0)
+        };
         let max_scroll = (content_h - list_h).max(0.0);
         self.shulkds_title.max_scroll = max_scroll;
         self.shulkds_title.world_scroll = self.shulkds_title.world_scroll.clamp(0.0, max_scroll);
-        self.shulkds_title.scroll_rect = Some([pad, list_y - by, iw, list_h]);
+        self.shulkds_title.scroll_rect = Some([ix - bx, recess_y - by, iw, recess_h]);
 
-        let list_w = if max_scroll > 0.0 { iw - 7.0 } else { iw };
         let clip_start = batch.vertices.len();
         if worlds_snapshot.is_empty() {
-            self.draw_stone_panel(batch, [ix, list_y, list_w, 40.0]);
-            let msg = "No worlds saved — tap + New to create one";
-            let mw = HudBatch::text_width(&self.gui.atlas, msg) * 0.85;
+            self.draw_stone_panel(batch, [list_x, list_y, list_w, 38.0]);
+            let msg = "No worlds saved — tap + New";
+            let (mf, ms) = self.fit_text_width(msg, list_w - 10.0, 0.85);
+            let mw = HudBatch::text_width(&self.gui.atlas, &mf) * ms;
             batch.text_scaled(
                 &self.gui.atlas,
-                msg,
-                ix + (list_w - mw) * 0.5,
-                list_y + 16.0,
-                0.85,
+                &mf,
+                list_x + (list_w - mw) * 0.5,
+                list_y + 15.0,
+                ms,
                 TEXT_MUTED,
                 true,
             );
         } else {
             for (i, (world, is_sel)) in worlds_snapshot.iter().enumerate() {
                 let ry = list_y + i as f32 * row_step - self.shulkds_title.world_scroll;
-                if ry + row_h < list_y || ry > list_y + list_h {
+                if ry + row_h <= list_y || ry >= list_y + list_h {
                     continue;
                 }
                 let focus_ord = self
@@ -1757,7 +2450,7 @@ impl Game<'_> {
                     self.shulkds_title.pending_row_focus = None;
                 }
                 let focused = self.shulkds_title.focus_idx == focus_ord;
-                let r = [ix, ry, list_w, row_h];
+                let r = [list_x, ry, list_w, row_h];
                 self.shulkds_title.hits.push(HitItem {
                     rect: Self::clipped_list_hit_rect(r, bx, by, list_y, list_h),
                     act: HitAct::SelectRow(i),
@@ -1767,24 +2460,43 @@ impl Game<'_> {
                 let (_, m_col) = Self::game_mode_badge(world.game_mode, world.hardcore);
                 let hovered = self.hit_under_pointer([r[0] - bx, r[1] - by, r[2], r[3]]);
                 self.draw_official_button(batch, r, true, focused, hovered, *is_sel, false);
-                batch.fill(&self.gui.atlas, ix + 1.0, ry + 1.0, 3.0, row_h - 2.0, m_col);
+                batch.fill(
+                    &self.gui.atlas,
+                    list_x + 2.0,
+                    ry + 2.0,
+                    3.0,
+                    row_h - 4.0,
+                    m_col,
+                );
 
-                let icon_sz = 22.0;
+                let icon_sz = 20.0;
                 if let Some(title) = self.title.as_ref() {
                     title.draw_world_icon_at(
                         &self.gui.atlas,
                         batch,
                         world,
                         i % horizon_client::hud::WORLD_ICON_SLOTS,
-                        ix + 8.0,
+                        list_x + 8.0,
                         ry + 4.0,
                         icon_sz,
                     );
                 }
-                let tx = ix + 35.0;
-                let avail = (ix + list_w - 8.0 - tx).max(30.0);
-                let (wname, ws) = self.fit_text_width(&world.name, avail, 0.96);
-                batch.text_scaled(&self.gui.atlas, &wname, tx, ry + 5.0, ws, TEXT_WHITE, true);
+                let tx = list_x + 33.0;
+                let avail = (list_x + list_w - 6.0 - tx).max(30.0);
+                let (wname, ws) = self.fit_text_width(&world.name, avail, 0.94);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &wname,
+                    tx,
+                    ry + 4.0,
+                    ws,
+                    if focused || *is_sel {
+                        rgba(255, 255, 160, 255)
+                    } else {
+                        TEXT_WHITE
+                    },
+                    true,
+                );
                 let (m_lbl, _) = Self::game_mode_badge(world.game_mode, world.hardcore);
                 let sub = format!(
                     "{m_lbl} · {}",
@@ -1799,40 +2511,25 @@ impl Game<'_> {
                     &self.gui.atlas,
                     &sub_fit,
                     tx,
-                    ry + 17.0,
+                    ry + 16.0,
                     ss,
                     TEXT_MUTED,
                     true,
                 );
             }
         }
-        batch.clip_since(clip_start, ix, list_y, ix + list_w, list_y + list_h);
+        batch.clip_since(clip_start, list_x, list_y, list_x + list_w, list_y + list_h);
 
-        // Scrollbar
-        if max_scroll > 0.0 {
-            let sb_x = ix + iw - 4.0;
-            batch.fill(
-                &self.gui.atlas,
-                sb_x,
-                list_y,
-                3.0,
-                list_h,
-                rgba(18, 18, 20, 220),
-            );
-            let thumb_h = ((list_h / content_h) * list_h).clamp(16.0, list_h);
-            let thumb_y =
-                list_y + (self.shulkds_title.world_scroll / max_scroll) * (list_h - thumb_h);
-            batch.fill(
-                &self.gui.atlas,
-                sb_x,
-                thumb_y,
-                3.0,
-                thumb_h,
-                rgba(164, 164, 170, 255),
-            );
-        }
+        // Inset stone scrollbar inside recess
+        let sb_x = ix + iw - recess_pad - sb_w;
+        self.draw_title_scrollbar(
+            batch,
+            [sb_x, list_y, sb_w, list_h],
+            self.shulkds_title.world_scroll,
+            max_scroll,
+        );
 
-        // Action dock: [Play World] [Edit] [Copy] [Del]
+        // Pinned Action dock inside outer panel: [Play World] [Edit] [Copy] [Del]
         let sel_world = worlds_snapshot.iter().find(|(_, s)| *s).map(|(w, _)| w);
         let can_play = sel_world.is_some_and(WorldEntry::can_play);
         let can_edit = sel_world.is_some_and(WorldEntry::can_edit);
@@ -1843,7 +2540,7 @@ impl Game<'_> {
         };
 
         let d_gap = 4.0;
-        let small_w = ((iw - d_gap * 3.0) * 0.175).floor().clamp(36.0, 54.0);
+        let small_w = ((iw - d_gap * 3.0) * 0.175).floor().clamp(34.0, 52.0);
         let play_w = (iw - small_w * 3.0 - d_gap * 3.0).max(60.0);
         self.draw_title_pill_btn(
             batch,
@@ -1909,9 +2606,22 @@ impl Game<'_> {
         bw: f32,
         bh: f32,
     ) {
-        let pad = 8.0;
-        let ix = bx + pad;
-        let iw = (bw - pad * 2.0).max(80.0);
+        let on_top_osk = self.shulkds_title.top_create_origin.is_some();
+        let outer_pad = if on_top_osk { 0.0 } else { 6.0 };
+        let panel_pad = 8.0;
+        let recess_pad = 6.0;
+        let (ox, oy, ow, oh) = (
+            bx + outer_pad,
+            by + outer_pad,
+            (bw - outer_pad * 2.0).max(120.0),
+            (bh - outer_pad * 2.0).max(100.0),
+        );
+        if !on_top_osk {
+            self.draw_title_lce_panel(batch, [ox, oy, ow, oh]);
+        }
+
+        let ix = ox + panel_pad;
+        let iw = (ow - panel_pad * 2.0).max(80.0);
 
         let selection = self
             .title
@@ -1938,9 +2648,9 @@ impl Game<'_> {
             return;
         };
 
-        // Top tabs: [<] [Game] [World] [More]
-        let hdr_y = by + 6.0;
-        let hdr_h = 16.0;
+        // Top tabs inside outer panel: [<] [Game] [World] [More]
+        let hdr_y = oy + panel_pad;
+        let hdr_h = 18.0;
         let back_w = 26.0;
         self.draw_title_pill_btn(
             batch,
@@ -1980,28 +2690,39 @@ impl Game<'_> {
             );
         }
 
-        let dock_h = 18.0;
-        let dock_y = by + bh - dock_h - 8.0;
-        let body_y = hdr_y + hdr_h + 7.0;
-        let body_h = (dock_y - 7.0 - body_y).max(60.0);
-        let row_h = ((body_h - 26.0) / 4.0).floor().clamp(16.0, 26.0);
+        let dock_h = 19.0;
+        let dock_y = oy + oh - dock_h - panel_pad;
+        let recess_y = hdr_y + hdr_h + 5.0;
+        let recess_h = (dock_y - 5.0 - recess_y).max(60.0);
+        self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+
+        let fx = ix + recess_pad;
+        let fw = (iw - recess_pad * 2.0).max(60.0);
+        let body_y = recess_y + recess_pad;
+        let body_h = (recess_h - recess_pad * 2.0).max(44.0);
+        let row_h = ((body_h - 24.0) / 4.0).floor().clamp(12.0, 24.0);
 
         match options.tab {
             0 => {
-                let content_h = 4.0 * row_h + 26.0;
+                let lbl_h = 9.0;
+                let row_gap = 3.0;
+                let g_row_h = ((body_h - lbl_h - row_gap * 3.0) / 4.0)
+                    .floor()
+                    .clamp(12.0, 24.0);
+                let content_h = 4.0 * g_row_h + lbl_h + row_gap * 3.0;
                 let y0 = body_y + ((body_h - content_h) * 0.5).floor().max(0.0);
-                // World Name field (tap focuses & triggers Android keyboard)
+                // World Name field (tap focuses & triggers keyboard)
                 batch.text_scaled(
                     &self.gui.atlas,
                     "World Name",
-                    ix,
+                    fx + 1.0,
                     y0,
-                    0.80,
-                    TEXT_MUTED,
+                    0.78,
+                    TEXT_WHITE,
                     true,
                 );
-                let name_y = y0 + 10.0;
-                let name_rect = [ix, name_y, iw, row_h];
+                let name_y = y0 + lbl_h;
+                let name_rect = [fx, name_y, fw, g_row_h];
                 self.shulkds_title.hits.push(HitItem {
                     rect: [
                         name_rect[0] - bx,
@@ -2022,26 +2743,26 @@ impl Game<'_> {
                     (focus == 0).then_some(selection).flatten(),
                     show_name_caret,
                 );
-                let (d_fit, ds) = self.fit_text_width(&disp, iw - 12.0, 0.95);
+                let (d_fit, ds) = self.fit_text_width(&disp, fw - 12.0, 0.92);
                 batch.text_scaled(
                     &self.gui.atlas,
                     &d_fit,
-                    ix + 6.0,
-                    name_y + (row_h - 8.0 * ds) * 0.5,
+                    fx + 6.0,
+                    name_y + (g_row_h - 8.0 * ds) * 0.5,
                     ds,
                     TEXT_WHITE,
                     true,
                 );
 
                 // Game Mode 3-way selector
-                let mode_y = name_y + row_h + 6.0;
-                let mw = ((iw - 6.0) / 3.0).floor();
-                let mw2 = iw - (mw + 3.0) * 2.0;
+                let mode_y = name_y + g_row_h + row_gap;
+                let mw = ((fw - 6.0) / 3.0).floor();
+                let mw2 = fw - (mw + 3.0) * 2.0;
                 self.draw_title_pill_btn(
                     batch,
                     bx,
                     by,
-                    [ix, mode_y, mw, row_h],
+                    [fx, mode_y, mw, g_row_h],
                     "Survival",
                     Some(ACCENT_GREEN),
                     true,
@@ -2052,7 +2773,7 @@ impl Game<'_> {
                     batch,
                     bx,
                     by,
-                    [ix + mw + 3.0, mode_y, mw, row_h],
+                    [fx + mw + 3.0, mode_y, mw, g_row_h],
                     "Hardcore",
                     Some(ACCENT_RED),
                     true,
@@ -2063,7 +2784,7 @@ impl Game<'_> {
                     batch,
                     bx,
                     by,
-                    [ix + (mw + 3.0) * 2.0, mode_y, mw2, row_h],
+                    [fx + (mw + 3.0) * 2.0, mode_y, mw2, g_row_h],
                     "Creative",
                     Some(ACCENT_AMBER),
                     true,
@@ -2072,17 +2793,17 @@ impl Game<'_> {
                 );
 
                 // Difficulty 4-way selector
-                let diff_y = mode_y + row_h + 5.0;
-                let dw = ((iw - 9.0) / 4.0).floor();
+                let diff_y = mode_y + g_row_h + row_gap;
+                let dw = ((fw - 9.0) / 4.0).floor();
                 let cur_diff = options.difficulty();
                 let d_labels = ["Peaceful", "Easy", "Normal", "Hard"];
                 for (di, dl) in d_labels.iter().enumerate() {
-                    let w_col = if di == 3 { iw - (dw + 3.0) * 3.0 } else { dw };
+                    let w_col = if di == 3 { fw - (dw + 3.0) * 3.0 } else { dw };
                     self.draw_title_pill_btn(
                         batch,
                         bx,
                         by,
-                        [ix + di as f32 * (dw + 3.0), diff_y, w_col, row_h],
+                        [fx + di as f32 * (dw + 3.0), diff_y, w_col, g_row_h],
                         dl,
                         None,
                         !options.hardcore,
@@ -2092,7 +2813,7 @@ impl Game<'_> {
                 }
 
                 // Allow Commands toggle
-                let cmd_y = diff_y + row_h + 5.0;
+                let cmd_y = diff_y + g_row_h + row_gap;
                 let cmd_on = options.commands(creative);
                 let cmd_lbl = if cmd_on {
                     "Allow Commands: ON"
@@ -2103,7 +2824,7 @@ impl Game<'_> {
                     batch,
                     bx,
                     by,
-                    [ix, cmd_y, iw, row_h.min(dock_y - 4.0 - cmd_y)],
+                    [fx, cmd_y, fw, g_row_h],
                     cmd_lbl,
                     Some(ACCENT_BLUE),
                     !options.hardcore,
@@ -2113,7 +2834,7 @@ impl Game<'_> {
             }
             1 => {
                 // World Type + Customize
-                let content_h = 3.0 * row_h + 24.0;
+                let content_h = 3.0 * row_h + 22.0;
                 let wt_y = body_y + ((body_h - content_h) * 0.5).floor().max(0.0);
                 let preset_lbl = format!(
                     "World Type: {}",
@@ -2124,12 +2845,12 @@ impl Game<'_> {
                     WorldPreset::Flat | WorldPreset::SingleBiomeSurface
                 );
                 if has_cust {
-                    let cust_w = 72.0;
+                    let cust_w = 68.0;
                     self.draw_title_pill_btn(
                         batch,
                         bx,
                         by,
-                        [ix, wt_y, iw - cust_w - 4.0, row_h],
+                        [fx, wt_y, fw - cust_w - 4.0, row_h],
                         &preset_lbl,
                         Some(ACCENT_BLUE),
                         true,
@@ -2140,7 +2861,7 @@ impl Game<'_> {
                         batch,
                         bx,
                         by,
-                        [ix + iw - cust_w, wt_y, cust_w, row_h],
+                        [fx + fw - cust_w, wt_y, cust_w, row_h],
                         "Customize",
                         Some(ACCENT_AMBER),
                         true,
@@ -2152,7 +2873,7 @@ impl Game<'_> {
                         batch,
                         bx,
                         by,
-                        [ix, wt_y, iw, row_h],
+                        [fx, wt_y, fw, row_h],
                         &preset_lbl,
                         Some(ACCENT_BLUE),
                         true,
@@ -2162,18 +2883,18 @@ impl Game<'_> {
                 }
 
                 // Seed input
-                let slbl_y = wt_y + row_h + 7.0;
+                let slbl_y = wt_y + row_h + 6.0;
                 batch.text_scaled(
                     &self.gui.atlas,
                     "Seed for the World Generator",
-                    ix,
+                    fx + 1.0,
                     slbl_y,
                     0.80,
-                    TEXT_MUTED,
+                    TEXT_WHITE,
                     true,
                 );
                 let seed_y = slbl_y + 10.0;
-                let seed_rect = [ix, seed_y, iw, row_h];
+                let seed_rect = [fx, seed_y, fw, row_h];
                 self.shulkds_title.hits.push(HitItem {
                     rect: [
                         seed_rect[0] - bx,
@@ -2203,11 +2924,11 @@ impl Game<'_> {
                 } else {
                     TEXT_WHITE
                 };
-                let (s_fit, ss) = self.fit_text_width(&s_disp, iw - 12.0, 0.90);
+                let (s_fit, ss) = self.fit_text_width(&s_disp, fw - 12.0, 0.90);
                 batch.text_scaled(
                     &self.gui.atlas,
                     &s_fit,
-                    ix + 6.0,
+                    fx + 6.0,
                     seed_y + (row_h - 8.0 * ss) * 0.5,
                     ss,
                     s_col,
@@ -2215,13 +2936,13 @@ impl Game<'_> {
                 );
 
                 // Structures & Bonus Chest
-                let sw_y = seed_y + row_h + 7.0;
-                let sw_w = ((iw - 4.0) * 0.5).floor();
+                let sw_y = seed_y + row_h + 6.0;
+                let sw_w = ((fw - 4.0) * 0.5).floor();
                 self.draw_title_pill_btn(
                     batch,
                     bx,
                     by,
-                    [ix, sw_y, sw_w, row_h],
+                    [fx, sw_y, sw_w, row_h],
                     if options.structures {
                         "Structures: ON"
                     } else {
@@ -2236,7 +2957,7 @@ impl Game<'_> {
                     batch,
                     bx,
                     by,
-                    [ix + sw_w + 4.0, sw_y, iw - sw_w - 4.0, row_h],
+                    [fx + sw_w + 4.0, sw_y, fw - sw_w - 4.0, row_h],
                     if options.bonus_chest() {
                         "Bonus Chest: ON"
                     } else {
@@ -2257,7 +2978,7 @@ impl Game<'_> {
                     batch,
                     bx,
                     by,
-                    [ix, y0, iw, btn_h],
+                    [fx, y0, fw, btn_h],
                     "Game Rules...",
                     Some(ACCENT_BLUE),
                     true,
@@ -2268,7 +2989,7 @@ impl Game<'_> {
                     batch,
                     bx,
                     by,
-                    [ix, y0 + 4.0 + btn_h, iw, btn_h],
+                    [fx, y0 + 3.0 + btn_h, fw, btn_h],
                     "Data Packs...",
                     Some(ACCENT_GREEN),
                     true,
@@ -2279,7 +3000,7 @@ impl Game<'_> {
                     batch,
                     bx,
                     by,
-                    [ix, y0 + 8.0 + btn_h * 2.0, iw, btn_h],
+                    [fx, y0 + 6.0 + btn_h * 2.0, fw, btn_h],
                     "Experiments...",
                     Some(ACCENT_AMBER),
                     true,
@@ -2289,8 +3010,8 @@ impl Game<'_> {
             }
         }
 
-        // Bottom Create / Cancel dock
-        let cw = ((iw - 6.0) * 0.68).floor();
+        // Bottom Create / Cancel dock inside outer panel
+        let cw = ((iw - 5.0) * 0.68).floor();
         self.draw_title_pill_btn(
             batch,
             bx,
@@ -2306,7 +3027,7 @@ impl Game<'_> {
             batch,
             bx,
             by,
-            [ix + cw + 6.0, dock_y, iw - cw - 6.0, dock_h],
+            [ix + cw + 5.0, dock_y, iw - cw - 5.0, dock_h],
             "Cancel",
             Some(ACCENT_RED),
             true,
@@ -2323,17 +3044,29 @@ impl Game<'_> {
         bw: f32,
         bh: f32,
     ) {
-        let pad = 8.0;
-        let ix = bx + pad;
-        let iw = (bw - pad * 2.0).max(80.0);
+        let outer_pad = 6.0;
+        let panel_pad = 8.0;
+        let recess_pad = 7.0;
+        let sb_w = 5.0;
+        let sb_gap = 4.0;
+        let (ox, oy, ow, oh) = (
+            bx + outer_pad,
+            by + outer_pad,
+            (bw - outer_pad * 2.0).max(120.0),
+            (bh - outer_pad * 2.0).max(100.0),
+        );
+        self.draw_title_lce_panel(batch, [ox, oy, ow, oh]);
 
-        let hdr_y = by + 6.0;
-        let hdr_h = 16.0;
+        let ix = ox + panel_pad;
+        let iw = (ow - panel_pad * 2.0).max(80.0);
+
+        let hdr_y = oy + panel_pad;
+        let hdr_h = 18.0;
         self.draw_title_pill_btn(
             batch,
             bx,
             by,
-            [ix, hdr_y, 54.0, hdr_h],
+            [ix, hdr_y, 50.0, hdr_h],
             "< Back",
             None,
             true,
@@ -2341,20 +3074,22 @@ impl Game<'_> {
             HitAct::BackToMain,
         );
         let hdr = lang::get_or("menu.multiplayer", "Multiplayer");
-        let hw = HudBatch::text_width(&self.gui.atlas, &hdr);
-        batch.text(
+        let (hdr_fit, hs) = self.fit_text_width(&hdr, (iw - 148.0).max(40.0), 1.0);
+        let hw = HudBatch::text_width(&self.gui.atlas, &hdr_fit) * hs;
+        batch.text_scaled(
             &self.gui.atlas,
-            &hdr,
-            ix + (iw - hw) * 0.5,
-            hdr_y + 4.0,
-            TEXT_WHITE,
-            true,
+            &hdr_fit,
+            ix + 52.0 + ((iw - 146.0).max(40.0) - hw) * 0.5,
+            hdr_y + (hdr_h - 8.0 * hs) * 0.5,
+            hs,
+            rgba(52, 52, 56, 255),
+            false,
         );
         self.draw_title_pill_btn(
             batch,
             bx,
             by,
-            [ix + iw - 96.0, hdr_y, 44.0, hdr_h],
+            [ix + iw - 92.0, hdr_y, 44.0, hdr_h],
             "Refresh",
             None,
             true,
@@ -2365,7 +3100,7 @@ impl Game<'_> {
             batch,
             bx,
             by,
-            [ix + iw - 48.0, hdr_y, 48.0, hdr_h],
+            [ix + iw - 44.0, hdr_y, 44.0, hdr_h],
             "+ Add",
             Some(ACCENT_GREEN),
             true,
@@ -2373,10 +3108,16 @@ impl Game<'_> {
             HitAct::MpButton(42),
         );
 
-        let dock_h = 18.0;
-        let dock_y = by + bh - dock_h - 8.0;
-        let list_y = hdr_y + hdr_h + 6.0;
-        let list_h = (dock_y - 6.0 - list_y).max(40.0);
+        let dock_h = 19.0;
+        let dock_y = oy + oh - dock_h - panel_pad;
+        let recess_y = hdr_y + hdr_h + 5.0;
+        let recess_h = (dock_y - 5.0 - recess_y).max(40.0);
+        self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+
+        let list_x = ix + recess_pad;
+        let list_y = recess_y + recess_pad;
+        let list_w = (iw - recess_pad * 2.0 - sb_w - sb_gap).max(40.0);
+        let list_h = (recess_h - recess_pad * 2.0).max(24.0);
 
         let (summaries, sel, saved_count) = if let Some(title) = self.title.as_ref()
             && let Mode::Multiplayer(screen) = &title.mode
@@ -2391,33 +3132,37 @@ impl Game<'_> {
         };
 
         let row_h = 28.0;
-        let row_gap = 4.0;
+        let row_gap = 3.0;
         let row_step = row_h + row_gap;
-        let content_h = (summaries.len() as f32 * row_step - row_gap).max(0.0);
+        let content_h = if summaries.is_empty() {
+            0.0
+        } else {
+            (summaries.len() as f32 * row_step - row_gap).max(0.0)
+        };
         let max_scroll = (content_h - list_h).max(0.0);
         self.shulkds_title.max_scroll = max_scroll;
         self.shulkds_title.server_scroll = self.shulkds_title.server_scroll.clamp(0.0, max_scroll);
-        self.shulkds_title.scroll_rect = Some([pad, list_y - by, iw, list_h]);
+        self.shulkds_title.scroll_rect = Some([ix - bx, recess_y - by, iw, recess_h]);
 
-        let list_w = if max_scroll > 0.0 { iw - 7.0 } else { iw };
         let clip_start = batch.vertices.len();
         if summaries.is_empty() {
-            self.draw_stone_panel(batch, [ix, list_y, list_w, 40.0]);
-            let msg = "No servers — tap + Add or Direct Connect";
-            let mw = HudBatch::text_width(&self.gui.atlas, msg) * 0.85;
+            self.draw_stone_panel(batch, [list_x, list_y, list_w, 38.0]);
+            let msg = "No servers — tap + Add or Direct";
+            let (mf, ms) = self.fit_text_width(msg, list_w - 10.0, 0.85);
+            let mw = HudBatch::text_width(&self.gui.atlas, &mf) * ms;
             batch.text_scaled(
                 &self.gui.atlas,
-                msg,
-                ix + (list_w - mw) * 0.5,
-                list_y + 16.0,
-                0.85,
+                &mf,
+                list_x + (list_w - mw) * 0.5,
+                list_y + 15.0,
+                ms,
                 TEXT_MUTED,
                 true,
             );
         } else {
             for (i, srv) in summaries.iter().enumerate() {
                 let ry = list_y + i as f32 * row_step - self.shulkds_title.server_scroll;
-                if ry + row_h < list_y || ry > list_y + list_h {
+                if ry + row_h <= list_y || ry >= list_y + list_h {
                     continue;
                 }
                 let is_sel = sel == Some(i);
@@ -2432,7 +3177,7 @@ impl Game<'_> {
                     self.shulkds_title.pending_row_focus = None;
                 }
                 let focused = self.shulkds_title.focus_idx == focus_ord;
-                let r = [ix, ry, list_w, row_h];
+                let r = [list_x, ry, list_w, row_h];
                 self.shulkds_title.hits.push(HitItem {
                     rect: Self::clipped_list_hit_rect(r, bx, by, list_y, list_h),
                     act: HitAct::MpRow(i),
@@ -2452,17 +3197,17 @@ impl Game<'_> {
                 self.draw_official_button(batch, r, true, focused, hovered, is_sel, false);
                 batch.fill(
                     &self.gui.atlas,
-                    ix + 1.0,
-                    ry + 1.0,
+                    list_x + 2.0,
+                    ry + 2.0,
                     3.0,
-                    row_h - 2.0,
+                    row_h - 4.0,
                     accent,
                 );
 
                 if let Some(title) = self.title.as_ref()
                     && let Mode::Multiplayer(screen) = &title.mode
                 {
-                    screen.draw_row_icon(&self.gui.atlas, batch, i, ix + 8.0, ry + 3.0, 22.0);
+                    screen.draw_row_icon(&self.gui.atlas, batch, i, list_x + 8.0, ry + 4.0, 20.0);
                 }
 
                 let right_txt = if srv.is_lan {
@@ -2478,52 +3223,52 @@ impl Game<'_> {
                 batch.text_scaled(
                     &self.gui.atlas,
                     &right_txt,
-                    ix + list_w - rtw - 6.0,
-                    ry + 5.0,
+                    list_x + list_w - rtw - 6.0,
+                    ry + 4.0,
                     0.80,
                     accent,
                     true,
                 );
 
-                let tx = ix + 34.0;
-                let avail = (ix + list_w - rtw - 12.0 - tx).max(30.0);
+                let tx = list_x + 33.0;
+                let avail = (list_x + list_w - rtw - 10.0 - tx).max(30.0);
                 let (sn_fit, ss) = self.fit_text_width(&srv.name, avail, 0.94);
-                batch.text_scaled(&self.gui.atlas, &sn_fit, tx, ry + 5.0, ss, TEXT_WHITE, true);
-                let (m_fit, ms) =
-                    self.fit_text_width(&srv.motd.replace('\n', " "), iw - 42.0, 0.76);
+                batch.text_scaled(
+                    &self.gui.atlas,
+                    &sn_fit,
+                    tx,
+                    ry + 4.0,
+                    ss,
+                    if focused || is_sel {
+                        rgba(255, 255, 160, 255)
+                    } else {
+                        TEXT_WHITE
+                    },
+                    true,
+                );
+                let (m_fit, ms) = self.fit_text_width(
+                    &srv.motd.replace('\n', " "),
+                    (list_w - 39.0).max(30.0),
+                    0.76,
+                );
                 batch.text_scaled(&self.gui.atlas, &m_fit, tx, ry + 16.0, ms, TEXT_MUTED, true);
             }
         }
-        batch.clip_since(clip_start, ix, list_y, ix + list_w, list_y + list_h);
+        batch.clip_since(clip_start, list_x, list_y, list_x + list_w, list_y + list_h);
 
-        if max_scroll > 0.0 {
-            let sb_x = ix + iw - 4.0;
-            batch.fill(
-                &self.gui.atlas,
-                sb_x,
-                list_y,
-                3.0,
-                list_h,
-                rgba(18, 18, 20, 220),
-            );
-            let thumb_h = ((list_h / content_h) * list_h).clamp(16.0, list_h);
-            let thumb_y =
-                list_y + (self.shulkds_title.server_scroll / max_scroll) * (list_h - thumb_h);
-            batch.fill(
-                &self.gui.atlas,
-                sb_x,
-                thumb_y,
-                3.0,
-                thumb_h,
-                rgba(164, 164, 170, 255),
-            );
-        }
+        let sb_x = ix + iw - recess_pad - sb_w;
+        self.draw_title_scrollbar(
+            batch,
+            [sb_x, list_y, sb_w, list_h],
+            self.shulkds_title.server_scroll,
+            max_scroll,
+        );
 
-        // Dock: [Join] [Direct] [Edit] [Del]
+        // Pinned Dock inside outer panel: [Join Server] [Direct] [Edit] [Del]
         let has_sel = sel.is_some();
         let saved_sel = sel.is_some_and(|i| i < saved_count);
         let d_gap = 4.0;
-        let small_w = ((iw - d_gap * 3.0) * 0.19).floor().clamp(38.0, 56.0);
+        let small_w = ((iw - d_gap * 3.0) * 0.19).floor().clamp(36.0, 54.0);
         let join_w = (iw - small_w * 3.0 - d_gap * 3.0).max(56.0);
         self.draw_title_pill_btn(
             batch,
@@ -2593,32 +3338,68 @@ impl Game<'_> {
             .title
             .as_ref()
             .is_some_and(|t| matches!(t.mode, Mode::MultiplayerWarning { check: true }));
-        let pad = 12.0;
-        let ix = bx + pad;
-        let iw = (bw - pad * 2.0).max(80.0);
-        let mid_y = by + bh * 0.5 - 26.0;
+        let outer_pad = 6.0;
+        let panel_pad = 8.0;
+        let recess_pad = 7.0;
+        let (ox, oy, ow, oh) = (
+            bx + outer_pad,
+            by + outer_pad,
+            (bw - outer_pad * 2.0).max(120.0),
+            (bh - outer_pad * 2.0).max(100.0),
+        );
+        self.draw_title_lce_panel(batch, [ox, oy, ow, oh]);
+        let ix = ox + panel_pad;
+        let iw = (ow - panel_pad * 2.0).max(80.0);
+
+        let hdr = "Third-Party Online Play";
+        let (hf, hs) = self.fit_text_width(hdr, iw, 1.0);
+        let hw = HudBatch::text_width(&self.gui.atlas, &hf) * hs;
+        batch.text_scaled(
+            &self.gui.atlas,
+            &hf,
+            ix + (iw - hw) * 0.5,
+            oy + panel_pad + 4.0,
+            hs,
+            rgba(52, 52, 56, 255),
+            false,
+        );
+
+        let dock_h = 19.0;
+        let dock_y = oy + oh - dock_h - panel_pad;
+        let recess_y = oy + panel_pad + 22.0;
+        let recess_h = (dock_y - 6.0 - recess_y).max(40.0);
+        self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+
         let chk_lbl = if checked {
             "[x] Do not show this screen again"
         } else {
             "[ ] Do not show this screen again"
         };
+        let chk_h = 22.0;
+        let chk_y = recess_y + ((recess_h - chk_h) * 0.5).floor();
         self.draw_title_pill_btn(
             batch,
             bx,
             by,
-            [ix, mid_y, iw, 20.0],
+            [
+                ix + recess_pad,
+                chk_y,
+                (iw - recess_pad * 2.0).max(60.0),
+                chk_h,
+            ],
             chk_lbl,
             Some(ACCENT_AMBER),
             true,
             checked,
             HitAct::WarningCheck,
         );
-        let btn_w = ((iw - 6.0) * 0.5).floor();
+
+        let btn_w = ((iw - 5.0) * 0.5).floor();
         self.draw_title_pill_btn(
             batch,
             bx,
             by,
-            [ix, mid_y + 28.0, btn_w, 20.0],
+            [ix, dock_y, btn_w, dock_h],
             "Proceed",
             Some(ACCENT_GREEN),
             true,
@@ -2629,7 +3410,7 @@ impl Game<'_> {
             batch,
             bx,
             by,
-            [ix + btn_w + 6.0, mid_y + 28.0, iw - btn_w - 6.0, 20.0],
+            [ix + btn_w + 5.0, dock_y, iw - btn_w - 5.0, dock_h],
             "Back",
             Some(ACCENT_RED),
             true,
@@ -2733,40 +3514,71 @@ impl Game<'_> {
             Some(Mode::Multiplayer(MpScreen::Disconnected { .. })) => "Disconnected",
             _ => "Menu Dialog",
         };
-        let pad = 12.0;
-        let ix = bx + pad;
-        let iw = (bw - pad * 2.0).max(80.0);
-        let text_focused = self.title.as_mut().is_some_and(|t| t.text_focused());
-        let ch = 64.0;
-        let footer_reserve = if text_focused { 56.0 } else { 34.0 };
-        let cy = by + (bh - ch - footer_reserve) * 0.5;
-        self.draw_stone_panel(batch, [ix, cy, iw, ch]);
-        let nw = HudBatch::text_width(&self.gui.atlas, name);
-        batch.text(
+        let outer_pad = 6.0;
+        let panel_pad = 8.0;
+        let recess_pad = 7.0;
+        let (ox, oy, ow, oh) = (
+            bx + outer_pad,
+            by + outer_pad,
+            (bw - outer_pad * 2.0).max(120.0),
+            (bh - outer_pad * 2.0).max(100.0),
+        );
+        self.draw_title_lce_panel(batch, [ox, oy, ow, oh]);
+        let ix = ox + panel_pad;
+        let iw = (ow - panel_pad * 2.0).max(80.0);
+
+        let (nf, ns) = self.fit_text_width(name, iw, 1.0);
+        let nw = HudBatch::text_width(&self.gui.atlas, &nf) * ns;
+        batch.text_scaled(
             &self.gui.atlas,
-            name,
+            &nf,
             ix + (iw - nw) * 0.5,
-            cy + 18.0,
+            oy + panel_pad + 4.0,
+            ns,
+            rgba(52, 52, 56, 255),
+            false,
+        );
+
+        let text_focused = self.title.as_mut().is_some_and(|t| t.text_focused());
+        let dock_h = 19.0;
+        let back_y = oy + oh - dock_h - panel_pad;
+        let extra_btn_reserve = if text_focused { dock_h + 4.0 } else { 0.0 };
+        let recess_y = oy + panel_pad + 20.0;
+        let recess_h = (back_y - extra_btn_reserve - 6.0 - recess_y).max(40.0);
+        self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+
+        let card_x = ix + recess_pad;
+        let card_w = (iw - recess_pad * 2.0).max(60.0);
+        let card_h = (recess_h - recess_pad * 2.0).max(28.0);
+        let card_y = recess_y + recess_pad;
+        self.draw_stone_panel(batch, [card_x, card_y, card_w, card_h]);
+        let sub = match self.title.as_ref().map(|t| &t.mode) {
+            Some(Mode::Delete { .. } | Mode::Multiplayer(MpScreen::ConfirmDelete { .. })) => {
+                "Confirm or cancel on the top screen"
+            }
+            Some(Mode::Multiplayer(MpScreen::Disconnected { .. })) => {
+                "Return to the server list on the top screen"
+            }
+            _ => "Complete edits on the top screen",
+        };
+        let (sf, ss) = self.fit_text_width(sub, card_w - 12.0, 0.88);
+        let sw = HudBatch::text_width(&self.gui.atlas, &sf) * ss;
+        batch.text_scaled(
+            &self.gui.atlas,
+            &sf,
+            card_x + (card_w - sw) * 0.5,
+            card_y + (card_h - 8.0 * ss) * 0.5,
+            ss,
             TEXT_WHITE,
             true,
         );
-        let sub = "Complete edits on the top screen";
-        let sw = HudBatch::text_width(&self.gui.atlas, sub) * 0.85;
-        batch.text_scaled(
-            &self.gui.atlas,
-            sub,
-            ix + (iw - sw) * 0.5,
-            cy + 36.0,
-            0.85,
-            TEXT_MUTED,
-            true,
-        );
+
         if text_focused {
             self.draw_title_pill_btn(
                 batch,
                 bx,
                 by,
-                [ix, by + bh - 50.0, iw, 18.0],
+                [ix, back_y - dock_h - 4.0, iw, dock_h],
                 "Open Keyboard",
                 Some(ACCENT_GREEN),
                 true,
@@ -2778,7 +3590,7 @@ impl Game<'_> {
             batch,
             bx,
             by,
-            [ix, by + bh - 28.0, iw, 18.0],
+            [ix, back_y, iw, dock_h],
             "< Back",
             Some(ACCENT_SILVER),
             true,
@@ -2810,6 +3622,18 @@ impl Game<'_> {
                 self.shulkds.dashboard.pointer_down = true;
                 self.shulkds_title.drag_moved = false;
                 self.shulkds_title.drag_last_y = ly;
+                if let Some(idx) = self.shulkds_title.hits.iter().position(|h| {
+                    h.focusable
+                        && lx >= h.rect[0]
+                        && lx <= h.rect[0] + h.rect[2]
+                        && ly >= h.rect[1]
+                        && ly <= h.rect[1] + h.rect[3]
+                }) {
+                    self.shulkds_title.focus_idx = self.shulkds_title.hits[..idx]
+                        .iter()
+                        .filter(|h| h.focusable)
+                        .count();
+                }
                 self.shulkds_title.drag_start_y = self.shulkds_title.scroll_rect.and_then(|sr| {
                     (lx >= sr[0] && lx <= sr[0] + sr[2] && ly >= sr[1] && ly <= sr[1] + sr[3])
                         .then_some(ly)
@@ -2946,6 +3770,7 @@ impl Game<'_> {
             HitAct::MainLanguage => self.shulkds_title.pending_action = Some(Action::Language),
             HitAct::MainAccess => self.shulkds_title.pending_action = Some(Action::Accessibility),
             HitAct::MainCredits => self.shulkds_title.pending_action = Some(Action::Credits),
+            HitAct::MainShulkSettings => self.open_options_at(true, Page::Horizon),
             HitAct::MainQuit => self.shulkds_title.pending_action = Some(Action::Quit),
             HitAct::MainProfile => {
                 if accounts::in_game() {
@@ -3103,6 +3928,19 @@ impl Game<'_> {
             HitAct::ModalOpenKeyboard => {
                 self.request_field_soft_keyboard();
             }
+            HitAct::EditFocusName => {
+                if let Some(title) = self.title.as_mut()
+                    && let Mode::Edit { focused, .. } = &mut title.mode
+                {
+                    *focused = true;
+                }
+                self.request_field_soft_keyboard();
+            }
+            HitAct::EditButton(id) => {
+                if let Some(title) = self.title.as_mut() {
+                    title.shulkds_edit_button(id);
+                }
+            }
             HitAct::UpdateAction(idx) => {
                 self.shulkds_update_act(idx as usize);
             }
@@ -3143,9 +3981,44 @@ impl Game<'_> {
         bh: f32,
         upd: &ShulkdsUpdateView,
     ) {
-        let card_w = (bw - 24.0).clamp(160.0, 290.0);
-        let pad = 12.0;
-        let inner_w = card_w - pad * 2.0;
+        let outer_pad = 6.0;
+        let panel_pad = 8.0;
+        let recess_pad = 7.0;
+        let (ox, oy, ow, oh) = (
+            bx + outer_pad,
+            by + outer_pad,
+            (bw - outer_pad * 2.0).max(120.0),
+            (bh - outer_pad * 2.0).max(100.0),
+        );
+        self.draw_title_lce_panel(batch, [ox, oy, ow, oh]);
+        let ix = ox + panel_pad;
+        let iw = (ow - panel_pad * 2.0).max(80.0);
+
+        let (t_fit, ts) = self.fit_text_width(&upd.stage_title, iw, 1.0);
+        let tw = HudBatch::text_width(&self.gui.atlas, &t_fit) * ts;
+        batch.text_scaled(
+            &self.gui.atlas,
+            &t_fit,
+            ix + (iw - tw) * 0.5,
+            oy + panel_pad + 3.0,
+            ts,
+            rgba(52, 52, 56, 255),
+            false,
+        );
+
+        let btn_h = 20.0;
+        let btn_y = oy + oh - panel_pad - btn_h;
+        let recess_y = oy + panel_pad + 19.0;
+        let recess_h = (btn_y - 6.0 - recess_y).max(40.0);
+        self.draw_title_lce_recess(batch, [ix, recess_y, iw, recess_h]);
+
+        let card_x = ix + recess_pad;
+        let card_y = recess_y + recess_pad;
+        let card_w = (iw - recess_pad * 2.0).max(60.0);
+        let card_h = (recess_h - recess_pad * 2.0).max(28.0);
+        self.draw_stone_panel(batch, [card_x, card_y, card_w, card_h]);
+
+        let inner_w = (card_w - 14.0).max(40.0);
         let msg_text = horizon_client::text::Text::literal(upd.body.clone());
         let body_lines: Vec<String> = self
             .gui
@@ -3156,53 +4029,34 @@ impl Game<'_> {
             .take(5)
             .map(|l| l.plain())
             .collect();
-        let bar_h = if upd.progress.is_some() { 14.0 } else { 0.0 };
-        let btn_h = 22.0;
-        let card_h = (pad + 16.0 + body_lines.len() as f32 * 10.0 + 10.0 + bar_h + btn_h + pad)
-            .clamp(96.0, bh - 16.0);
-        let cx = bx + ((bw - card_w) * 0.5).floor();
-        let cy = by + ((bh - card_h) * 0.5).floor();
-        self.draw_stone_panel(batch, [cx, cy, card_w, card_h]);
-        batch.fill(
-            &self.gui.atlas,
-            cx + 2.0,
-            cy + 2.0,
-            card_w - 4.0,
-            2.0,
-            ACCENT_GREEN,
-        );
 
-        let (t_fit, ts) = self.fit_text_width(&upd.stage_title, inner_w, 1.0);
-        let tw = HudBatch::text_width(&self.gui.atlas, &t_fit) * ts;
-        batch.text_scaled(
-            &self.gui.atlas,
-            &t_fit,
-            cx + (card_w - tw) * 0.5,
-            cy + 9.0,
-            ts,
-            TEXT_WHITE,
-            true,
-        );
-
-        let mut ly = cy + 24.0;
+        let mut ly = card_y + 8.0;
         for line in &body_lines {
-            batch.text_scaled(&self.gui.atlas, line, cx + pad, ly, 0.82, TEXT_MUTED, true);
+            batch.text_scaled(
+                &self.gui.atlas,
+                line,
+                card_x + 7.0,
+                ly,
+                0.82,
+                TEXT_WHITE,
+                true,
+            );
             ly += 10.0;
         }
         if let Some(frac) = upd.progress {
-            let py = ly + 4.0;
+            let py = (card_y + card_h - 12.0).min(card_y + card_h - 8.0);
             batch.fill(
                 &self.gui.atlas,
-                cx + pad,
+                card_x + 7.0,
                 py,
                 inner_w,
                 6.0,
-                rgba(20, 22, 26, 255),
+                rgba(16, 18, 22, 255),
             );
             if frac > 0.0 {
                 batch.fill(
                     &self.gui.atlas,
-                    cx + pad,
+                    card_x + 7.0,
                     py,
                     (inner_w * frac).max(6.0),
                     6.0,
@@ -3211,17 +4065,12 @@ impl Game<'_> {
             }
         }
 
-        let btn_y = cy + card_h - pad - btn_h;
         let n = upd.buttons.len().max(1);
-        let gap = 6.0;
-        let each_w = ((inner_w - gap * (n as f32 - 1.0)) / n as f32).floor();
+        let gap = 5.0;
+        let each_w = ((iw - gap * (n as f32 - 1.0)) / n as f32).floor();
         for (i, label) in upd.buttons.iter().enumerate() {
-            let x = cx + pad + i as f32 * (each_w + gap);
-            let w = if i + 1 == n {
-                cx + pad + inner_w - x
-            } else {
-                each_w
-            };
+            let x = ix + i as f32 * (each_w + gap);
+            let w = if i + 1 == n { ix + iw - x } else { each_w };
             let accent = if i == 0 && n > 1 {
                 Some(ACCENT_GREEN)
             } else if i == 1 && n == 3 {
@@ -3244,6 +4093,9 @@ impl Game<'_> {
     }
 
     pub(super) fn trigger_check_updates(&mut self) {
+        if self.title.is_none() {
+            return;
+        }
         #[cfg(target_os = "android")]
         self.check_updates_now();
         #[cfg(not(target_os = "android"))]
@@ -3275,6 +4127,8 @@ impl Game<'_> {
         let Some(kind) = self.current_title_kind() else {
             return Ok(false);
         };
+        // Clear stale touch/mouse hover so only the controller-focused button highlights.
+        self.shulkds_title.pointer_pos = None;
         let mut focusables: Vec<(usize, [f32; 4], HitAct)> = Vec::new();
         let mut ord = 0usize;
         for h in &self.shulkds_title.hits {
@@ -3292,14 +4146,13 @@ impl Game<'_> {
                     self.shulkds_update_act(cancel_idx);
                     return Ok(true);
                 }
-                if self.dismiss_soft_keyboard() {
-                    return Ok(true);
-                }
+                let _ = self.dismiss_soft_keyboard();
                 match kind {
                     BottomTitleKind::Main => {}
                     BottomTitleKind::Create => {
                         self.execute_shulkds_title_hit(HitAct::CreateButton(22))
                     }
+                    BottomTitleKind::Edit => self.execute_shulkds_title_hit(HitAct::EditButton(36)),
                     _ => self.execute_shulkds_title_hit(HitAct::ModalBack),
                 }
                 Ok(true)
