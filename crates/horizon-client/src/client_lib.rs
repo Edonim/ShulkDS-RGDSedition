@@ -66,6 +66,7 @@ pub mod dialog;
 pub mod dialog_screen;
 pub mod discord_presence;
 pub mod dual_screen_android;
+pub mod top_touch;
 pub mod end_crystal;
 pub mod end_gateway;
 pub mod entities;
