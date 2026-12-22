@@ -23440,6 +23440,7 @@ enum App {
     Loading(Box<Loading>),
     Ready(Box<split::Split<'static>>),
 }
+static GAME_WINDOW: std::sync::Mutex<Option<WindowId>> = std::sync::Mutex::new(None);
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         match self {
@@ -23448,6 +23449,7 @@ impl ApplicationHandler for App {
         }
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        *GAME_WINDOW.lock().unwrap() = Some(id);
         match self {
             App::Loading(loading) => loading.window_event(event_loop, id, event),
             App::Ready(game) => game.window_event(event_loop, id, event),
@@ -23459,6 +23461,26 @@ impl ApplicationHandler for App {
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // RG DS: hand the upper screen's touches to the game as its window's own.
+        let window = *GAME_WINDOW.lock().unwrap();
+        if let Some(id) = window {
+            for (finger, phase, x, y) in horizon_client::top_touch::drain() {
+                use winit::event::{Touch, TouchPhase};
+                let touch = Touch {
+                    device_id: DeviceId::dummy(),
+                    phase: match phase {
+                        0 => TouchPhase::Started,
+                        1 => TouchPhase::Moved,
+                        2 => TouchPhase::Ended,
+                        _ => TouchPhase::Cancelled,
+                    },
+                    location: winit::dpi::PhysicalPosition::new(x, y),
+                    force: None,
+                    id: finger,
+                };
+                self.window_event(event_loop, id, WindowEvent::Touch(touch));
+            }
+        }
         enum Step {
             Waiting,
             Ready(Box<split::Split<'static>>),
@@ -23603,6 +23625,10 @@ fn run_loading(
     horizon_client::dual_screen_android::register_sleep_wake_notifier(move || {
         let _ = proxy.send_event(());
     });
+    let proxy = el.create_proxy();
+    horizon_client::top_touch::set_waker(Box::new(move || {
+        let _ = proxy.send_event(());
+    }));
     let result = el.run_app(&mut app);
     narrator::stop();
     match &mut app {
