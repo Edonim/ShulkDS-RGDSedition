@@ -201,6 +201,19 @@ extern "system" fn Java_io_github_juanluci_starling_SecondaryDisplay_onTouch(
     );
 }
 
+/// `SecondaryDisplay.onGameTouch`, called on the UI thread for touches on the upper game display.
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_juanluci_starling_SecondaryDisplay_onGameTouch(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    id: jni::sys::jint,
+    phase: jni::sys::jint,
+    x: jni::sys::jfloat,
+    y: jni::sys::jfloat,
+) {
+    horizon_client::top_touch::push(id as u64, phase, x.into(), y.into());
+}
+
 /// `SecondaryDisplay.onImeActive`, called on Android's UI thread when the bottom `Presentation`
 /// takes or releases focus for the soft keyboard.
 #[unsafe(no_mangle)]
