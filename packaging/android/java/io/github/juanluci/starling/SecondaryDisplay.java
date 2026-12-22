@@ -48,6 +48,7 @@ public final class SecondaryDisplay {
             float y,
             float width,
             float height);
+    private static native void onGameTouch(int id, int phase, float x, float y);
 
     private final Activity activity;
     private final DisplayManager displayManager;
@@ -249,6 +250,28 @@ public final class SecondaryDisplay {
             }
             @Override public void surfaceDestroyed(SurfaceHolder h) {
                 game.gameSurfaceDestroyed(h);
+            }
+        });
+        view.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                int action = e.getActionMasked();
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    int phase; // 0 down, 1 move, 2 up, 3 cancel
+                    if (action == MotionEvent.ACTION_MOVE) {
+                        phase = 1;
+                    } else if (action == MotionEvent.ACTION_CANCEL) {
+                        phase = 3;
+                    } else if (i != e.getActionIndex()) {
+                        continue;
+                    } else if (action == MotionEvent.ACTION_DOWN
+                            || action == MotionEvent.ACTION_POINTER_DOWN) {
+                        phase = 0;
+                    } else {
+                        phase = 2;
+                    }
+                    onGameTouch(e.getPointerId(i), phase, e.getX(i), e.getY(i));
+                }
+                return true;
             }
         });
         top.setContentView(view);
