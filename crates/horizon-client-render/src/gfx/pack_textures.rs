@@ -8,6 +8,11 @@ pub(super) enum Image {
     View(wgpu::TextureView),
     Lightmap,
     Atlas,
+    /// The block atlas's normal map (`textures/atlas/blocks_n.png`), the material maps of
+    /// the resource pack, as `normals` reads it in gbuffers programs.
+    AtlasNormals,
+    /// The block atlas's specular map (`textures/atlas/blocks_s.png`).
+    AtlasSpecular,
 }
 
 pub(super) struct PackTexture {
@@ -17,6 +22,8 @@ pub(super) struct PackTexture {
     pub(super) sample_type: wgpu::TextureSampleType,
     pub(super) blur: bool,
     pub(super) clamp: bool,
+    /// Decoded from a PNG, the pack's or the game's (not a raw dump, not a generated texture).
+    pub(super) png: bool,
     pub(super) image: Image,
 }
 
@@ -30,7 +37,7 @@ pub(super) fn upload(
     let features = device.features();
     let mut out = Vec::new();
     for t in textures {
-        let (image, dimension, sample_type, blur, clamp) = match t.source {
+        let (image, dimension, sample_type, blur, clamp, png) = match t.source {
             TextureSource::Image(texture) => {
                 let (view, sample_type) = match create(device, queue, &texture, features) {
                     Ok(created) => created,
@@ -50,12 +57,17 @@ pub(super) fn upload(
                     sample_type,
                     texture.blur,
                     texture.clamp,
+                    !texture.raw,
                 )
             }
             TextureSource::Resource(location) => {
                 let path = location.strip_prefix("minecraft:").unwrap_or(&location);
                 let image = if path.starts_with("dynamic/lightmap") {
                     Image::Lightmap
+                } else if path.starts_with("textures/atlas/blocks_n") {
+                    Image::AtlasNormals
+                } else if path.starts_with("textures/atlas/blocks_s") {
+                    Image::AtlasSpecular
                 } else if path.starts_with("textures/atlas/blocks") || path == "dynamic/atlas" {
                     Image::Atlas
                 } else {
@@ -66,7 +78,14 @@ pub(super) fn upload(
                     continue;
                 };
                 let float = wgpu::TextureSampleType::Float { filterable: true };
-                (image, wgpu::TextureViewDimension::D2, float, true, true)
+                (
+                    image,
+                    wgpu::TextureViewDimension::D2,
+                    float,
+                    true,
+                    true,
+                    false,
+                )
             }
         };
         out.push(PackTexture {
@@ -76,6 +95,7 @@ pub(super) fn upload(
             sample_type,
             blur,
             clamp,
+            png,
             image,
         });
     }
@@ -83,7 +103,7 @@ pub(super) fn upload(
 }
 
 /// The stage name of `texture.<stage>.*` a program of `group` reads.
-fn stage(group: Group) -> &'static str {
+pub(super) fn stage(group: Group) -> &'static str {
     match group {
         Group::Gbuffers | Group::Translucent | Group::Shadow => "gbuffers",
         Group::Setup => "setup",
@@ -215,8 +235,6 @@ fn create(
     texture: &Texture,
     features: wgpu::Features,
 ) -> Result<(wgpu::TextureView, wgpu::TextureSampleType), String> {
-    let format = format(texture);
-    let bytes = bytes(texture, format);
     let [width, height, depth] = texture.size;
     let limits = device.limits();
     let largest = match texture.dim {
@@ -229,6 +247,8 @@ fn create(
             "{width}x{height}x{depth} is larger than this device's {largest}"
         ));
     }
+    let format = format(texture);
+    let bytes = bytes(texture, format);
     let row = width * format.block_copy_size(None).unwrap_or(4);
     if bytes.len() as u64 != u64::from(row) * u64::from(height) * u64::from(depth) {
         return Err(format!(
@@ -255,6 +275,7 @@ fn create(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         tex.as_image_copy(),
@@ -285,6 +306,7 @@ mod tests {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
             blur: false,
             clamp: false,
+            png: false,
             image: Image::Lightmap,
         }
     }
@@ -297,6 +319,7 @@ mod tests {
             texels,
             blur: false,
             clamp: false,
+            raw: true,
         }
     }
 

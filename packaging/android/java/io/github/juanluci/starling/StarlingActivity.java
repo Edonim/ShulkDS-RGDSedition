@@ -460,11 +460,17 @@ public class StarlingActivity extends NativeActivity {
         }
     }
 
-    /** The sensors, for the gyroscope the touch controls can aim with. */
+    /** The sensors, for the gyroscope touch and controller aiming can use. */
     private SensorManager sensors;
-    /** What the gyroscope turned since the game last took it: radians about the device's own x
-     *  and y (those of its natural portrait). */
-    private final float[] gyroTurned = new float[2];
+    /** Whether the game currently wants gyroscope updates. */
+    private boolean gyroWanted;
+    /** Whether gyroListener is currently registered with SensorManager. */
+    private boolean gyroRegistered;
+    /** What the gyroscope turned since the game last took it: radians about the device's own x,
+     *  y and z (those of its natural portrait). */
+    private final float[] gyroTurned = new float[3];
+    /** Total elapsed sample time (seconds) integrated into gyroTurned since the last take. */
+    private float gyroDt;
     /** The last gyroscope event's time (ns), 0 before the first one since it started. */
     private long gyroLast;
     private final SensorEventListener gyroListener = new SensorEventListener() {
@@ -480,6 +486,8 @@ public class StarlingActivity extends NativeActivity {
             synchronized (gyroTurned) {
                 gyroTurned[0] += event.values[0] * seconds;
                 gyroTurned[1] += event.values[1] * seconds;
+                gyroTurned[2] += event.values[2] * seconds;
+                gyroDt += seconds;
             }
         }
 
@@ -488,28 +496,49 @@ public class StarlingActivity extends NativeActivity {
         }
     };
 
-    /** Start or stop listening to the gyroscope; false when the phone has none. */
-    public boolean gyroscope(boolean on) {
+    private Sensor defaultGyroSensor() {
         if (sensors == null) {
             sensors = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         }
-        Sensor gyro = sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
-        if (gyro == null) {
-            return false;
-        }
-        if (on) {
-            gyroLast = 0;
-            // Every 5 ms (200 Hz, the most an app gets without asking for more): a frame at
-            // 120 fps still has a turn to take.
-            sensors.registerListener(gyroListener, gyro, 5000);
-        } else {
-            sensors.unregisterListener(gyroListener);
-        }
+        return sensors == null ? null : sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+    }
+
+    /** Whether the device has a gyroscope sensor. */
+    public boolean hasGyroscope() {
+        return defaultGyroSensor() != null;
+    }
+
+    private void resetGyroSamples() {
+        gyroLast = 0;
         synchronized (gyroTurned) {
             gyroTurned[0] = 0;
             gyroTurned[1] = 0;
+            gyroTurned[2] = 0;
+            gyroDt = 0;
         }
-        return true;
+    }
+
+    /** Start or stop listening to the gyroscope; false when the device has none. */
+    public boolean gyroscope(boolean on) {
+        gyroWanted = on;
+        Sensor gyro = defaultGyroSensor();
+        if (gyro == null) {
+            gyroRegistered = false;
+            return false;
+        }
+        if (on) {
+            if (!gyroRegistered) {
+                gyroLast = 0;
+                // Every 5 ms (200 Hz, the most an app gets without asking for more): a frame at
+                // 120 fps still has a turn to take.
+                gyroRegistered = sensors.registerListener(gyroListener, gyro, 5000);
+            }
+        } else if (gyroRegistered) {
+            sensors.unregisterListener(gyroListener);
+            gyroRegistered = false;
+        }
+        resetGyroSamples();
+        return !on || gyroRegistered;
     }
 
     /** What the gyroscope turned since the last call (radians about the device's x and y) and
@@ -521,6 +550,23 @@ public class StarlingActivity extends NativeActivity {
             float[] taken = {gyroTurned[0], gyroTurned[1], rotation};
             gyroTurned[0] = 0;
             gyroTurned[1] = 0;
+            gyroTurned[2] = 0;
+            gyroDt = 0;
+            return taken;
+        }
+    }
+
+    /** What the gyroscope turned since the last call (radians about the device's x, y and z),
+     *  the display's rotation (Surface.ROTATION_*), and integrated sample seconds. */
+    @SuppressWarnings("deprecation")
+    public float[] takeGyro3() {
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        synchronized (gyroTurned) {
+            float[] taken = {gyroTurned[0], gyroTurned[1], gyroTurned[2], rotation, gyroDt};
+            gyroTurned[0] = 0;
+            gyroTurned[1] = 0;
+            gyroTurned[2] = 0;
+            gyroDt = 0;
             return taken;
         }
     }
@@ -577,6 +623,13 @@ public class StarlingActivity extends NativeActivity {
             hingeRegistered = sensorManager.registerListener(
                     hingeListener, hingeSensor, SensorManager.SENSOR_DELAY_NORMAL);
         }
+        if (gyroWanted && !gyroRegistered) {
+            Sensor gyro = defaultGyroSensor();
+            if (gyro != null) {
+                resetGyroSamples();
+                gyroRegistered = sensors.registerListener(gyroListener, gyro, 5000);
+            }
+        }
         if (secondaryDisplay != null) {
             secondaryDisplay.resume();
         }
@@ -594,6 +647,10 @@ public class StarlingActivity extends NativeActivity {
             sensorManager.unregisterListener(hingeListener);
             hingeRegistered = false;
         }
+        if (gyroRegistered && sensors != null) {
+            sensors.unregisterListener(gyroListener);
+            gyroRegistered = false;
+        }
         if (secondaryDisplay != null) {
             secondaryDisplay.pause();
         }
@@ -605,6 +662,10 @@ public class StarlingActivity extends NativeActivity {
         if (hingeRegistered && sensorManager != null) {
             sensorManager.unregisterListener(hingeListener);
             hingeRegistered = false;
+        }
+        if (gyroRegistered && sensors != null) {
+            sensors.unregisterListener(gyroListener);
+            gyroRegistered = false;
         }
         if (screenPowerReceiver != null) {
             try {
@@ -711,6 +772,18 @@ public class StarlingActivity extends NativeActivity {
                 android.os.IBinder token = game.getWindowToken();
                 if (keyboard != null && token != null) {
                     keyboard.hideSoftInputFromWindow(token, 0);
+                }
+            }
+        });
+    }
+
+    /** Hides the solid black boot scrim once Rust has presented the first frame. */
+    public void revealSecondarySurface() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (secondaryDisplay != null) {
+                    secondaryDisplay.revealSecondarySurface();
                 }
             }
         });

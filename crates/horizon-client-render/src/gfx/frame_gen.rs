@@ -6,15 +6,22 @@
 //!
 //! The renderer draws into frames of its own while this is on; the present thread
 //! copies each to the swapchain, which it alone acquires and presents.
+//!
+//! With HDR output (the float frame with the HUD's layer) the world kept is light, as the
+//! frame holds it before the tone curve; the made frame's light goes through the frame's
+//! own passes, the tone curve, the HUD's layer and `Hdr::present`, as the real frame's
+//! does (`Renderer::draw_generated`).
 
-#[cfg(not(target_os = "android"))]
+#[cfg(test)]
+mod hdr_tests;
 mod interpolation;
-#[cfg(not(target_os = "android"))]
-mod motion;
-#[cfg(not(target_os = "android"))]
+pub(in crate::gfx) mod motion;
 mod optical_flow;
 
+use super::external;
 use glam::{DMat4, DVec3, Mat4};
+
+use super::world_warp::{WarpedMotion, WorldWarp};
 use std::{
     sync::{
         Arc,
@@ -46,25 +53,43 @@ fn debug() -> Option<&'static str> {
         .as_deref()
 }
 
+/// Frame generation with a native shader pack, unless `HORIZON_FRAMEGEN_NATIVE_PACK=0`.
+/// Read once: the frame's gate asks every frame.
+pub(super) fn native_pack_allowed() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED
+        .get_or_init(|| std::env::var("HORIZON_FRAMEGEN_NATIVE_PACK").map_or(true, |v| v != "0"))
+}
+
 pub struct FrameGen {
     pub on: bool,
+    pub supported: bool,
+    /// The refusal reason last logged, so a standing one logs once, not per frame.
+    pub logged_refusal: Option<String>,
     /// The present thread failed to show a frame (or died): until the renderer has
     /// acquired a frame itself, the normal path runs and handles the surface.
     pub paused: bool,
+    /// The surface refused its last configuration (HDR's colour space, once the window is on
+    /// a display without it) and kept its old swapchain, while wgpu describes its frames by
+    /// the new size: the present thread's copy would overrun, a validation error that is
+    /// fatal there. Frame generation stays off until the next attempt (`stop_to_configure`).
+    pub refused: bool,
+    /// Its frames or targets had no room (#13624): off until the surface is configured again
+    /// (`stop_to_configure`).
+    pub no_room: bool,
     gpu: Option<Gpu>,
     presenter: Option<Presenter>,
     /// When the last real frame was handed over, and the time between real frames.
     last: Option<Instant>,
     interval: Duration,
     /// The last frame's unjittered `view_proj` and camera.
-    previous: Option<(DMat4, DVec3)>,
+    previous: Option<(DMat4, DVec3, Option<WorldWarp>)>,
     /// The last frame's hand vertices and the bob and view they were drawn with.
     hand: Vec<crate::mesher::Vertex>,
     hand_view: Mat4,
     /// Offscreen, the frame the made frame is drawn into.
     offscreen_generated: Option<wgpu::Texture>,
     /// Motion vectors for what moves on its own, made on the first frame.
-    #[cfg(not(target_os = "android"))]
     motion: Option<motion::ObjectMotion>,
     /// Real frames and made ones handed to the screen since `shown_since`, and the share
     /// of real frames that had a made frame over the last half second (the F3 screen's),
@@ -76,280 +101,21 @@ pub struct FrameGen {
 }
 
 /// What runs on the GPU for one screen size.
-#[cfg(not(target_os = "android"))]
 struct Gpu {
+    /// The interpolated world goes onto HDR's float frame before tone mapping.
+    /// In SDR it goes straight to the surface, even for a pack with a float world.
+    present: super::world_post::Post,
+    present_world: wgpu::BindGroup,
+    present_output: wgpu::BindGroup,
     size: [u32; 2],
+    format: wgpu::TextureFormat,
+    present_format: wgpu::TextureFormat,
     flow: optical_flow::OpticalFlow,
     interpolation: interpolation::Interpolation,
     /// This frame's world at the screen's size, and bindings that copy it or the
     /// interpolation's output (`Post::finish_with`).
     world: wgpu::TextureView,
-    world_group: wgpu::BindGroup,
-    output_group: wgpu::BindGroup,
     /// The next interpolation has no previous frame.
-    reset: bool,
-}
-
-#[cfg(target_os = "android")]
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct MobileParams {
-    reproject: [[f32; 4]; 4],
-}
-
-#[cfg(target_os = "android")]
-struct MobileInterp {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
-    uniform: wgpu::Buffer,
-}
-
-#[cfg(target_os = "android")]
-impl MobileInterp {
-    const WGSL: &'static str = r#"
-struct PostOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
-struct MobileParams {
-    reproject: mat4x4<f32>,
-};
-
-@group(0) @binding(0) var curr_tex: texture_2d<f32>;
-@group(0) @binding(1) var prev_tex: texture_2d<f32>;
-@group(0) @binding(2) var depth_tex: texture_depth_2d;
-@group(0) @binding(3) var lin_sampler: sampler;
-@group(0) @binding(4) var<uniform> params: MobileParams;
-
-@vertex fn vs_post(@builtin(vertex_index) i: u32) -> PostOut {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    var out: PostOut;
-    out.clip = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-    out.uv = vec2<f32>(p.x, 1.0 - p.y);
-    return out;
-}
-
-@fragment fn fs_mobile_interp(in: PostOut) -> @location(0) vec4<f32> {
-    let d_dims = vec2<i32>(textureDimensions(depth_tex));
-    let d_last = max(d_dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
-    let dp = clamp(vec2<i32>(in.uv * vec2<f32>(d_dims)), vec2<i32>(0, 0), d_last);
-
-    var near = textureLoad(depth_tex, dp, 0);
-    near = max(near, textureLoad(depth_tex, clamp(dp + vec2<i32>(-1, 0), vec2<i32>(0, 0), d_last), 0));
-    near = max(near, textureLoad(depth_tex, clamp(dp + vec2<i32>(1, 0), vec2<i32>(0, 0), d_last), 0));
-    near = max(near, textureLoad(depth_tex, clamp(dp + vec2<i32>(0, -1), vec2<i32>(0, 0), d_last), 0));
-    near = max(near, textureLoad(depth_tex, clamp(dp + vec2<i32>(0, 1), vec2<i32>(0, 0), d_last), 0));
-
-    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-    let prev_clip = params.reproject * vec4<f32>(ndc, near, 1.0);
-    if prev_clip.w <= 1e-5 {
-        return textureSampleLevel(curr_tex, lin_sampler, in.uv, 0.0);
-    }
-    let prev_uv = vec2<f32>(0.5, -0.5) * (prev_clip.xy / prev_clip.w) + vec2<f32>(0.5, 0.5);
-    let mv = prev_uv - in.uv;
-    if length(mv) > 0.25 {
-        return textureSampleLevel(curr_tex, lin_sampler, in.uv, 0.0);
-    }
-
-    let uv_curr = in.uv - 0.5 * mv;
-    let uv_prev = in.uv + 0.5 * mv;
-    let curr_in = all(uv_curr >= vec2<f32>(0.0)) && all(uv_curr <= vec2<f32>(1.0));
-    let prev_in = all(uv_prev >= vec2<f32>(0.0)) && all(uv_prev <= vec2<f32>(1.0));
-
-    let c_curr = textureSampleLevel(curr_tex, lin_sampler, clamp(uv_curr, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-    let c_prev = textureSampleLevel(prev_tex, lin_sampler, clamp(uv_prev, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-
-    if !prev_in {
-        return c_curr;
-    }
-    if !curr_in {
-        return c_prev;
-    }
-
-    let diff = length(c_curr.rgb - c_prev.rgb);
-    let w_curr = mix(0.5, 0.85, smoothstep(0.15, 0.45, diff));
-    return vec4<f32>(mix(c_prev.rgb, c_curr.rgb, w_curr), c_curr.a);
-}
-"#;
-
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Mobile frame interpolation"),
-            source: wgpu::ShaderSource::Wgsl(Self::WGSL.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Mobile frame interpolation"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Mobile frame interpolation"),
-            bind_group_layouts: &[Some(&layout)],
-            ..Default::default()
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Mobile frame interpolation"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_post"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_mobile_interp"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Mobile frame interpolation"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Mobile frame interpolation params"),
-            size: std::mem::size_of::<MobileParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        Self {
-            layout,
-            pipeline,
-            sampler,
-            uniform,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        curr: &wgpu::TextureView,
-        prev: &wgpu::TextureView,
-        depth: &wgpu::TextureView,
-        reproject: Mat4,
-        dst: &wgpu::TextureView,
-    ) {
-        let params = MobileParams {
-            reproject: reproject.to_cols_array_2d(),
-        };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Mobile frame interpolation"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(curr),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(prev),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.uniform.as_entire_binding(),
-                },
-            ],
-        });
-        let attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: dst,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Mobile frame interpolation"),
-            color_attachments: &attachments,
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
-    }
-}
-
-/// Lightweight 1-pass mobile reprojection GPU state for Android.
-#[cfg(target_os = "android")]
-struct Gpu {
-    size: [u32; 2],
-    worlds: [wgpu::TextureView; 2],
-    world_groups: [wgpu::BindGroup; 2],
-    interp: MobileInterp,
-    curr_idx: usize,
     reset: bool,
 }
 
@@ -361,18 +127,52 @@ pub struct Camera {
     pub depth: wgpu::TextureView,
     pub render_size: [u32; 2],
     pub jitter: [f32; 2],
-    /// This frame's unjittered clip space to the previous frame's, `None` without one.
-    pub reproject: Option<Mat4>,
+    /// This frame's unjittered clip space to the previous frame's, `None` without one, and the
+    /// same through a world warp when either frame is bent (`camera_motion`).
+    pub reproject: Option<(Mat4, WarpedMotion)>,
     pub near: f32,
     pub far: f32,
     pub fov_y: f32,
+    /// `WorldWarp::uniform` of the frame's warp, which moving things are drawn with.
+    pub world_warp: super::world_warp::WarpUniform,
 }
 
 impl FrameGen {
-    pub fn new() -> Self {
+    pub fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
+        let info = adapter.get_info();
+        if info.backend == wgpu::Backend::Gl {
+            return false;
+        }
+        let flags = adapter.get_downlevel_capabilities().flags;
+        if !flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
+            return false;
+        }
+        let limits = device.limits();
+        if limits.max_compute_invocations_per_workgroup < 256
+            || limits.max_storage_textures_per_shader_stage < 2
+        {
+            return false;
+        }
+        let has_storage = |fmt: wgpu::TextureFormat| {
+            adapter
+                .get_texture_format_features(fmt)
+                .allowed_usages
+                .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        };
+        has_storage(wgpu::TextureFormat::Rgba16Float)
+            && has_storage(wgpu::TextureFormat::R32Float)
+            && has_storage(wgpu::TextureFormat::Rg32Float)
+            && has_storage(wgpu::TextureFormat::Rg32Sint)
+    }
+
+    pub fn new(supported: bool) -> Self {
         Self {
             on: false,
+            supported,
+            logged_refusal: None,
             paused: false,
+            refused: false,
+            no_room: false,
             gpu: None,
             presenter: None,
             last: None,
@@ -381,13 +181,29 @@ impl FrameGen {
             hand: Vec::new(),
             hand_view: Mat4::IDENTITY,
             offscreen_generated: None,
-            #[cfg(not(target_os = "android"))]
             motion: None,
             real: 0,
             made: 0,
             shown_since: Instant::now(),
             made_share: None,
         }
+    }
+
+    /// `stop`, before the surface is configured again: what it `refused` no longer counts.
+    pub fn stop_to_configure(&mut self) {
+        self.refused = false;
+        self.no_room = false;
+        self.stop();
+    }
+
+    /// There was no room for its frames or targets: stopped, nothing it made is kept, and it
+    /// is off until the surface is configured again.
+    pub(super) fn out_of_room(&mut self) {
+        self.stop();
+        self.gpu = None;
+        self.offscreen_generated = None;
+        self.motion = None;
+        self.no_room = true;
     }
 
     /// Ends frame generation's frames and present thread: before the surface is
@@ -399,7 +215,6 @@ impl FrameGen {
         self.last = None;
         self.previous = None;
         self.hand.clear();
-        #[cfg(not(target_os = "android"))]
         if let Some(motion) = &mut self.motion {
             motion.reset();
         }
@@ -454,20 +269,28 @@ impl FrameGen {
         spans: &[(u32, u64)],
         camera: DVec3,
     ) {
-        #[cfg(not(target_os = "android"))]
         self.motion
-            .get_or_insert_with(|| motion::ObjectMotion::new(device, atlas.clone()))
+            .get_or_insert_with(|| motion::ObjectMotion::new(device, Some(atlas.clone()), false))
             .track(entities, spans, camera);
-        #[cfg(target_os = "android")]
-        let _ = (device, atlas, entities, spans, camera);
     }
 
     /// This frame's unjittered clip space to the last frame's, from their `view_proj`s
     /// (relative to `camera`); `None` on the first frame.
-    pub fn camera_motion(&mut self, view_proj: Mat4, camera: DVec3) -> Option<Mat4> {
+    pub fn camera_motion(
+        &mut self,
+        view_proj: Mat4,
+        camera: DVec3,
+        warp: Option<WorldWarp>,
+    ) -> Option<(Mat4, WarpedMotion)> {
         let current = view_proj.as_dmat4();
-        let previous = self.previous.replace((current, camera));
-        previous.map(|(p, pc)| super::world_post::reprojection(p, pc, current, camera).as_mat4())
+        let warp = warp.filter(WorldWarp::is_valid);
+        let previous = self.previous.replace((current, camera, warp));
+        previous.map(|(p, pc, pw)| {
+            (
+                super::world_post::reprojection(p, pc, current, camera).as_mat4(),
+                WarpedMotion::new((p, pc, pw), (current, camera, warp)),
+            )
+        })
     }
 
     /// Frames to draw the real and the made frame into, from the present thread's
@@ -488,7 +311,7 @@ impl FrameGen {
             if self
                 .offscreen_generated
                 .as_ref()
-                .is_none_or(|t| t.size() != real.size())
+                .is_none_or(|t| t.size() != real.size() || t.format() != config.format)
             {
                 self.offscreen_generated = Some(frame(device, config));
             }
@@ -514,16 +337,26 @@ impl FrameGen {
         pair
     }
 
-    /// The world's target at the screen's size this frame, where `Post::finish` draws.
-    #[cfg(not(target_os = "android"))]
+    /// The world's target at the screen's size this frame, where `Post::finish` draws, in
+    /// the frame's `format`.
     pub fn world(
         &mut self,
         device: &wgpu::Device,
-        post: &super::world_post::Post,
         config: &wgpu::SurfaceConfiguration,
+        format: wgpu::TextureFormat,
+        hdr: bool,
     ) -> wgpu::TextureView {
         let size = [config.width, config.height];
-        if self.gpu.as_ref().is_none_or(|g| g.size != size) {
+        // Match the attachment selected by draw_generated for both the reset
+        // copy and the interpolated frame. The PQ surface is a later pass.
+        let present_format = if hdr {
+            format
+        } else {
+            config.format.remove_srgb_suffix()
+        };
+        if self.gpu.as_ref().is_none_or(|g| {
+            g.size != size || g.format != format || g.present_format != present_format
+        }) {
             let world = device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("Frame generation world"),
@@ -535,20 +368,27 @@ impl FrameGen {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: config.format.remove_srgb_suffix(),
+                    format,
                     // COPY_SRC: the interpolation keeps it as the previous frame.
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default());
             let interpolation = interpolation::Interpolation::new(device, size);
+            let present = super::world_post::Post::new(device, present_format);
+            let present_world = present.bind(device, &world);
+            let present_output = present.bind(device, interpolation.output());
             self.gpu = Some(Gpu {
                 size,
+                format,
+                present_format,
                 flow: optical_flow::OpticalFlow::new(device, size),
-                world_group: post.bind(device, &world),
-                output_group: post.bind(device, interpolation.output()),
+                present,
+                present_world,
+                present_output,
                 interpolation,
                 world,
                 reset: true,
@@ -557,86 +397,57 @@ impl FrameGen {
         self.gpu.as_ref().expect("made above").world.clone()
     }
 
-    /// The world's target at the screen's size this frame (ping-ponged on Android so
-    /// 1-pass mobile reprojection needs zero texture copies).
-    #[cfg(target_os = "android")]
-    pub fn world(
-        &mut self,
-        device: &wgpu::Device,
-        post: &super::world_post::Post,
-        config: &wgpu::SurfaceConfiguration,
-    ) -> wgpu::TextureView {
-        let size = [config.width, config.height];
-        let format = config.format.remove_srgb_suffix();
-        if self.gpu.as_ref().is_none_or(|g| g.size != size) {
-            let make = || {
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some("Frame generation world"),
-                        size: wgpu::Extent3d {
-                            width: size[0],
-                            height: size[1],
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                    })
-                    .create_view(&Default::default())
-            };
-            let worlds = [make(), make()];
-            let world_groups = [post.bind(device, &worlds[0]), post.bind(device, &worlds[1])];
-            self.gpu = Some(Gpu {
-                size,
-                worlds,
-                world_groups,
-                interp: MobileInterp::new(device, format),
-                curr_idx: 0,
-                reset: true,
-            });
-        }
-        let gpu = self.gpu.as_ref().expect("made above");
-        gpu.worlds[gpu.curr_idx].clone()
+    /// Copy this frame's world onto `screen` for the real frame, or the made frame's
+    /// (`made`, after `generate`).
+    pub fn show_world(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        made: bool,
+    ) {
+        let gpu = self.gpu.as_ref().expect("world() ran this frame");
+        let group = if made {
+            &gpu.present_output
+        } else {
+            &gpu.present_world
+        };
+        gpu.present.copy_to(encoder, screen, group);
     }
 
-    /// Copy the world (`world`) onto `screen` for the real frame, and draw the made
-    /// frame's world onto `generated`. Returns false when there is no made frame (the
-    /// first after a reset): `generated` then holds this frame's world too.
-    #[cfg(not(target_os = "android"))]
-    #[allow(clippy::too_many_arguments)]
+    /// Draw the made frame's world onto `generated`. `peak`: on the float frame, the
+    /// display's peak in paper whites (`OpticalFlow::dispatch`). Returns false when there is
+    /// no made frame (the first after a reset): `generated` then holds this frame's world.
     pub fn generate(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        post: &super::world_post::Post,
-        screen: &wgpu::TextureView,
         generated: &wgpu::TextureView,
         camera: &Camera,
+        peak: Option<f32>,
     ) -> bool {
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
-        post.copy_to(encoder, screen, &gpu.world_group);
         let reset = gpu.reset || camera.reproject.is_none();
-        let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
-        let object_motion = self
+        let (reproject, warped) = camera
+            .reproject
+            .unwrap_or((Mat4::IDENTITY, bytemuck::Zeroable::zeroed()));
+        let motion = self
             .motion
             .as_mut()
-            .expect("track_entities() ran this frame")
-            .draw(
-                device,
-                queue,
-                encoder,
-                &camera.depth,
-                camera.render_size,
-                camera.jittered,
-                camera.view_proj,
-                reproject * camera.view_proj,
-            );
-        gpu.flow.dispatch(device, queue, encoder, &gpu.world, reset);
+            .expect("track_entities() ran this frame");
+        motion.prepare(
+            device,
+            queue,
+            camera.render_size,
+            camera.jittered,
+            camera.view_proj,
+            reproject * camera.view_proj,
+            camera.world_warp,
+            warped,
+        );
+        let object_motion = motion.draw(device, encoder, &camera.depth);
+        gpu.flow
+            .dispatch(device, queue, encoder, &gpu.world, peak, reset);
         gpu.interpolation.dispatch(
             device,
             queue,
@@ -647,6 +458,7 @@ impl FrameGen {
                 render_size: camera.render_size,
                 jitter: camera.jitter,
                 reproject,
+                motion: warped,
                 object_motion: &object_motion,
                 near: camera.near,
                 far: camera.far,
@@ -658,52 +470,23 @@ impl FrameGen {
         );
         gpu.reset = false;
         if debug() == Some("motion") {
-            post.copy_to(encoder, generated, &post.bind(device, &object_motion));
+            let group = gpu.present.bind(device, &object_motion);
+            gpu.present.copy_to(encoder, generated, &group);
             return true;
         }
         if reset {
-            post.copy_to(encoder, generated, &gpu.world_group);
+            gpu.present.copy_to(encoder, generated, &gpu.present_world);
         } else {
-            post.copy_to(encoder, generated, &gpu.output_group);
+            gpu.present.copy_to(encoder, generated, &gpu.present_output);
         }
         !reset
     }
 
-    /// Lightweight 1-pass mobile reprojection interpolation for Android GPUs.
-    #[cfg(target_os = "android")]
-    #[allow(clippy::too_many_arguments)]
-    pub fn generate(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        post: &super::world_post::Post,
-        screen: &wgpu::TextureView,
-        generated: &wgpu::TextureView,
-        camera: &Camera,
-    ) -> bool {
-        let gpu = self.gpu.as_mut().expect("world() ran this frame");
-        let curr = gpu.curr_idx;
-        let prev = 1 - curr;
-        post.copy_to(encoder, screen, &gpu.world_groups[curr]);
-        let reset = gpu.reset || camera.reproject.is_none();
-        if reset {
-            post.copy_to(encoder, generated, &gpu.world_groups[curr]);
-        } else {
-            gpu.interp.draw(
-                device,
-                queue,
-                encoder,
-                &gpu.worlds[curr],
-                &gpu.worlds[prev],
-                &camera.depth,
-                camera.reproject.unwrap_or(Mat4::IDENTITY),
-                generated,
-            );
-        }
-        gpu.curr_idx = prev;
-        gpu.reset = false;
-        !reset
+    /// The present thread presented a frame.
+    pub fn shown(&self) -> bool {
+        self.presenter
+            .as_ref()
+            .is_some_and(|p| p.shown.load(Ordering::Relaxed))
     }
 
     /// Hand this frame's pair to the present thread, after the frame's submission: the
@@ -756,7 +539,195 @@ impl FrameGen {
     }
 }
 
-/// A frame to draw into, like the swapchain's.
+impl super::Renderer {
+    /// A native pack's post chain on the world just drawn, with and without frame generation. Under
+    /// `[frame] antialiasing = "engine"` TAA, while it is on, resolves the picture the last pass
+    /// drew; else that pass draws the picture as without the key.
+    pub(super) fn run_native_post(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        world: (&wgpu::TextureView, &wgpu::TextureView),
+        window: [u32; 2],
+        camera: glam::DVec3,
+        motion: Option<&wgpu::TextureView>,
+    ) {
+        let Some(native) = &mut self.external else {
+            return;
+        };
+        let taa = (self.executor.is_some_and(|c| c.chain_resolve))
+            .then(|| self.world_post.taa_output())
+            .flatten();
+        native.run_post(external::WorldPost {
+            device: &self.device,
+            encoder,
+            world,
+            size: self.world_post.size().unwrap_or([1, 1]),
+            display: self.world_post.resolved_size().unwrap_or([1, 1]),
+            window,
+            scene: self.ray_scene.as_ref().map(|s| (s, camera)),
+            motion,
+            taa,
+        });
+        if let Some((drawn, picture)) = taa.and_then(|_| native.taa_source()) {
+            self.world_post.set_taa_source(&self.device, &drawn);
+            self.world_post.resolve_taa_onto(
+                &self.device,
+                &self.queue,
+                &mut self.uploads,
+                encoder,
+                picture.texture(),
+                self.own_timing.as_mut(),
+            );
+        } else if taa.is_some() {
+            // No video memory for the pack's targets: the history skips this frame, so it starts again.
+            self.world_post.forget_history();
+        }
+    }
+
+    /// Frame generation's part of a frame once the world is drawn (`scaled`): the world at the
+    /// screen's size becomes the real frame's on `view_target` (`target`'s), and the made
+    /// frame is drawn onto `generated`, the hand and HUD over it (`overlay`) as over the real
+    /// one. Returns whether there is a made frame.
+    ///
+    /// With HDR output the made frame's world is light, as the real one's: it takes the frame
+    /// first and goes through the same passes, the tone curve, the HUD's layer and the last
+    /// pass into `generated`, so the two match in brightness, tone curve and HUD; then this
+    /// frame's world takes the frame. Under `HORIZON_FRAMEGEN_DEBUG` it is the made frame's
+    /// world again, so screenshots, drawn from HDR's targets, show the made frame too.
+    pub(super) fn draw_generated(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &super::Frame,
+        camera: &Camera,
+        overlay: &super::Overlay,
+        (view_target, target, generated): (&wgpu::TextureView, &wgpu::Texture, &wgpu::Texture),
+    ) -> bool {
+        let format = self.output.frame.format;
+        let world = self
+            .frame_gen
+            .world(&self.device, &self.config, format, self.hdr.is_some());
+        // A native pack composes the picture itself: its post chain ran in the
+        // frame (`run_post` on the scaled world), and its output pass replaces
+        // the engine's resolve wherever the picture lands — the frame's world
+        // (what optical flow and the interpolation see, at the frame's format)
+        // and the real frame — so no vanilla picture leaks into the made ones.
+        let native_tonemap = self.executor.is_some() && self.external.is_some() && !frame.title;
+        // A pack without post passes reads the engine's resolve of the world.
+        let engine_resolve = self.executor.as_ref().is_some_and(|c| c.engine_resolve);
+        let resolved = (native_tonemap && engine_resolve)
+            .then(|| {
+                (self.world_post).resolve_taa_staged(
+                    &self.device,
+                    &self.queue,
+                    &mut self.uploads,
+                    encoder,
+                    self.own_timing.as_mut(),
+                )
+            })
+            .flatten()
+            .or_else(|| {
+                let fxaa = (native_tonemap && engine_resolve && self.world_post.antialias)
+                    .then(|| self.world_post.resolved(&self.device))
+                    .flatten()?;
+                self.world_post.finish(
+                    &self.device,
+                    &self.queue,
+                    &mut self.uploads,
+                    encoder,
+                    &fxaa,
+                    self.own_timing.as_mut(),
+                );
+                Some(fxaa)
+            });
+        if !native_tonemap {
+            let timing = self.own_timing.as_mut();
+            self.world_post.finish(
+                &self.device,
+                &self.queue,
+                &mut self.uploads,
+                encoder,
+                &world,
+                timing,
+            );
+        } else {
+            let native = self.external.as_mut().expect("checked above");
+            native.run_output(external::WorldOutput {
+                device: &self.device,
+                encoder,
+                screen: &world,
+                resolved: resolved.as_ref(),
+            });
+        }
+        let peak = self
+            .hdr
+            .as_ref()
+            .map(|h| (h.peak / h.paper_white.max(1.0)).max(1.0));
+        let generated_view = generated.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(generated.format().remove_srgb_suffix()),
+            ..Default::default()
+        });
+        let made_onto = match peak {
+            Some(_) => (view_target, target),
+            None => {
+                if native_tonemap {
+                    let native = self.external.as_mut().expect("checked above");
+                    native.run_output(external::WorldOutput {
+                        device: &self.device,
+                        encoder,
+                        screen: view_target,
+                        resolved: resolved.as_ref(),
+                    });
+                } else {
+                    self.frame_gen.show_world(encoder, view_target, false);
+                }
+                (&generated_view, generated)
+            }
+        };
+        let (device, queue) = (&self.device, &self.queue);
+        let made = self
+            .frame_gen
+            .generate(device, queue, encoder, made_onto.0, camera, peak);
+        // With HDR output, a reset's world too under the debug view, which shows `generated`.
+        if made || peak.is_some() && generated_only() {
+            self.draw_overlay(encoder, frame, made_onto.0, made_onto.1, overlay);
+            if let Some(hdr) = &self.hdr {
+                hdr.present_staged(&mut self.uploads, encoder, generated, None);
+            }
+        }
+        if peak.is_some() {
+            let debug = made && generated_only();
+            if native_tonemap && !debug {
+                let native = self.external.as_mut().expect("checked above");
+                native.run_output(external::WorldOutput {
+                    device: &self.device,
+                    encoder,
+                    screen: view_target,
+                    resolved: None,
+                });
+            } else {
+                self.frame_gen.show_world(encoder, view_target, debug);
+            }
+        }
+        made
+    }
+
+    /// Hands this frame's pair to the present thread (`FrameGen::present`); once it has
+    /// presented, HDR output has shown a frame (`hdr_start`).
+    pub(super) fn present_generated(
+        &mut self,
+        real: wgpu::Texture,
+        generated: wgpu::Texture,
+        made: bool,
+    ) {
+        self.frame_gen.present(real, generated, made);
+        if self.frame_gen.shown() {
+            self.drop_hdr_marker();
+        }
+    }
+}
+
+/// A frame to present in the swapchain's format. With HDR this receives
+/// the last pass, after the world and overlays have been drawn.
 fn frame(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Frame generation frame"),
@@ -774,6 +745,7 @@ fn frame(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Te
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -786,6 +758,17 @@ struct Pair {
     interval: Duration,
 }
 
+/// Whether the present thread may call `Window::pre_present_notify`.
+///
+/// On macOS winit implements that call as `dispatch_sync` onto the main queue,
+/// and the callback it runs there is empty. This thread is not the main thread.
+/// The main thread is blocked in the pair channel until `show` returns, so the
+/// sync never runs and the window stops (spinning cursor). Wayland is the
+/// platform that uses the notify.
+fn notify_before_present(vsync: bool) -> bool {
+    vsync && cfg!(not(target_os = "macos"))
+}
+
 /// The thread that copies frames to the swapchain and presents them on time.
 struct Presenter {
     config: wgpu::SurfaceConfiguration,
@@ -793,6 +776,8 @@ struct Presenter {
     free: mpsc::Receiver<wgpu::Texture>,
     /// The surface gave something other than a frame: the renderer takes it back.
     failed: Arc<AtomicBool>,
+    /// A frame was presented.
+    shown: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -940,6 +925,8 @@ impl Presenter {
         let vsync = config.present_mode == wgpu::PresentMode::Fifo;
         let failed = Arc::new(AtomicBool::new(false));
         let failed_here = failed.clone();
+        let shown = Arc::new(AtomicBool::new(false));
+        let shown_here = shown.clone();
         let thread = thread::Builder::new()
             .name("Frame generation present".into())
             .spawn(move || {
@@ -950,6 +937,9 @@ impl Presenter {
                     // Anything but a frame (outdated, lost, occluded...): the renderer
                     // stops this thread and acquires itself, handling it as it does
                     // without frame generation. A suboptimal frame still shows.
+                    // This runs off the main thread. On macOS the Metal acquire must
+                    // not call into AppKit here, and `nextDrawable` must be able to
+                    // time out: the main thread waits on this thread for targets.
                     let target = match surface.get_current_texture() {
                         wgpu::CurrentSurfaceTexture::Success(t) => t,
                         wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
@@ -974,10 +964,11 @@ impl Presenter {
                         );
                     }
                     queue.submit([encoder.finish()]);
-                    if vsync {
+                    if notify_before_present(vsync) {
                         window.pre_present_notify();
                     }
                     queue.present(target);
+                    shown_here.store(true, Ordering::Relaxed);
                 };
                 while let Ok(pair) = receive.recv() {
                     if let Some(first) = pair.first {
@@ -1004,6 +995,7 @@ impl Presenter {
             send: Some(send),
             free,
             failed,
+            shown,
             thread: Some(thread),
         }
     }
@@ -1036,11 +1028,19 @@ mod tests {
         }
     }
 
+    /// macOS must not hop to the main queue from the present thread. That hop is
+    /// what froze the window with upscaling and frame generation on.
+    #[test]
+    fn the_present_thread_does_not_wait_on_the_main_queue() {
+        assert!(!notify_before_present(false));
+        assert_eq!(notify_before_present(true), cfg!(not(target_os = "macos")));
+    }
+
     /// A swing lands halfway; a hand still on screen while the camera turns stays still;
     /// another item shows as it is.
     #[test]
     fn the_made_frame_s_hand_is_halfway_on_screen() {
-        let mut fg = FrameGen::new();
+        let mut fg = FrameGen::new(true);
         let mut out = Vec::new();
         fg.halfway_hand(
             &[vertex(Vec3::new(0.0, 0.0, -1.0))],

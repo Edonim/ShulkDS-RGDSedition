@@ -42,8 +42,8 @@ LABEL = "ShulkDS"
 # CI builds, signed with that repository's test key: the release key stays out of it.
 DEV_SUFFIX = ".dev"
 VARIANTS = {"dev": (DEV_SUFFIX, " Dev"), "preview": (".preview", " Preview")}
-VERSION_NAME = "1.1.2"
-VERSION_CODE = 118
+VERSION_NAME = "1.2.1"
+VERSION_CODE = 179
 MIN_SDK = 26  # AAudio (cpal)
 TARGET_SDK = 35
 PLATFORM = 36
@@ -112,23 +112,29 @@ def ndk_tool(ndk, name):
     return tool(ndk / "toolchains" / "llvm" / "prebuilt" / host / "bin", name)
 
 
-def build_library(profile, ndk, sdk, abi=ABI):
+def build_library(profile, ndk, sdk, abi=ABI, dev=False):
     env = dict(os.environ, ANDROID_NDK_HOME=str(ndk), ANDROID_HOME=str(sdk))
-    env.setdefault("HORIZON_VERSION", VERSION_NAME)
-    # Preserve source identity in local diagnostic reports, including source builds.
-    try:
-        env["HORIZON_ANDROID_BUILD_COMMIT"] = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
-        env["HORIZON_ANDROID_BUILD_DIRTY"] = str(bool(subprocess.check_output(
-            ["git", "status", "--porcelain"], cwd=ROOT, text=True))).lower()
-    except (OSError, subprocess.CalledProcessError):
-        pass  # An exported source archive may not have Git metadata.
+    if not dev:
+        env.setdefault("HORIZON_VERSION", VERSION_NAME)
+        # Preserve source identity in local diagnostic reports, including source builds.
+        try:
+            env["HORIZON_ANDROID_BUILD_COMMIT"] = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
+            env["HORIZON_ANDROID_BUILD_DIRTY"] = str(bool(subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=ROOT, text=True))).lower()
+        except (OSError, subprocess.CalledProcessError):
+            pass  # An exported source archive may not have Git metadata.
     cargo_home = Path(env.get("CARGO_HOME") or (Path.home() / ".cargo"))
     rustflags = []
     if env.get("CARGO_ENCODED_RUSTFLAGS"):
         rustflags.extend(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"))
     elif env.get("RUSTFLAGS"):
         rustflags.extend(env["RUSTFLAGS"].split())
+    if dev:
+        # CARGO_ENCODED_RUSTFLAGS overrides .cargo/config.toml's rustflags, which drops -Zthreads=8.
+        env.setdefault("RUSTC_BOOTSTRAP", "1")
+        if not any(f.startswith("-Zthreads") for f in rustflags):
+            rustflags.append("-Zthreads=8")
     rustflags.extend([
         "-C", "link-arg=-Wl,-z,max-page-size=16384",
         "-C", "link-arg=-Wl,--build-id=sha1",
@@ -204,6 +210,13 @@ def assets(out):
     zip_folder(HERE.parent / "lowbudget" / "pack", folder / "lowbudget.zip")
     zip_folder(HERE.parent / "shaderpacks" / "starling-visuals", folder / "StarlingVisuals.zip")
     shutil.copyfile(folder / "StarlingVisuals.zip", out / "StarlingVisuals.zip")
+    smods = folder / "smods"
+    smods.mkdir()
+    for name in ("tree_capitator.smod", "vein_miner.smod"):
+        src = ROOT / "dist" / "examples" / name
+        if not src.is_file():
+            sys.exit(f"build_apk: missing bundled mod {src}")
+        shutil.copyfile(src, smods / name)
     return folder
 
 
@@ -322,8 +335,8 @@ def sign(build_tools, aligned, apk, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--profile", default="quick",
-        help="Cargo profile (default: quick, for iteration; fast or release to measure and ship)",
+        "--profile", default=None,
+        help="Cargo profile (default: quick for --dev, fast otherwise; release to ship)",
     )
     parser.add_argument("--no-build", action="store_true", help="package the library built last")
     parser.add_argument("--install", action="store_true", help="adb install the APK")
@@ -357,8 +370,15 @@ def main():
         if not path.exists():
             sys.exit(f"build_apk: missing {path}")
 
+    if args.profile is None:
+        args.profile = "quick" if args.dev else "fast"
     if not args.no_build:
-        build_library(args.profile, ndk, sdk, args.abi)
+        if args.dev:
+            print(f"build_apk: dev mode (profile={args.profile}, fast incremental env, -Zthreads=8)", flush=True)
+        else:
+            mode = "preview" if args.preview else "release"
+            print(f"build_apk: {mode} mode (profile={args.profile}, version={VERSION_NAME}, full commit metadata)", flush=True)
+        build_library(args.profile, ndk, sdk, args.abi, dev=args.dev)
     profile_dir = "debug" if args.profile == "dev" else args.profile
     built = ROOT / "target" / triple / profile_dir / f"lib{LIBRARY}.so"
     if not built.is_file():

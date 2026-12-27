@@ -148,6 +148,12 @@ public final class SecondaryDisplay {
         }
     }
 
+    public void revealSecondarySurface() {
+        if (presentation != null && presentation.isShowing()) {
+            presentation.revealSurface();
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private int activityDisplayId() {
         Display d = Build.VERSION.SDK_INT >= 30
@@ -156,11 +162,23 @@ public final class SecondaryDisplay {
         return d != null ? d.getDisplayId() : Display.DEFAULT_DISPLAY;
     }
 
+    private static final String PREFERRED_BUILTIN_SECONDARY_NAME = "Screen-2";
+
     private Display findSecondaryDisplay() {
         if (displayManager == null) {
             return null;
         }
         int primaryId = activityDisplayId();
+        Display[] allDisplays = displayManager.getDisplays();
+        // Prioritize the built-in lower panel ("Screen-2", e.g. AYN Thor) so external HDMI
+        // outputs ("DP Screen") or virtual screen-share displays do not hijack the bottom screen.
+        if (allDisplays != null) {
+            for (Display d : allDisplays) {
+                if (isUsableSecondary(d, primaryId) && isPreferredBuiltinSecondary(d)) {
+                    return d;
+                }
+            }
+        }
         Display[] presentationDisplays =
                 displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
         if (presentationDisplays != null) {
@@ -171,7 +189,6 @@ public final class SecondaryDisplay {
             }
         }
         // Fallback for handheld firmware exposing the built-in lower panel without FLAG_PRESENTATION.
-        Display[] allDisplays = displayManager.getDisplays();
         if (allDisplays != null) {
             for (Display d : allDisplays) {
                 if (isUsableSecondary(d, primaryId)) {
@@ -180,6 +197,11 @@ public final class SecondaryDisplay {
             }
         }
         return null;
+    }
+
+    private static boolean isPreferredBuiltinSecondary(Display d) {
+        String name = d.getName();
+        return name != null && PREFERRED_BUILTIN_SECONDARY_NAME.equalsIgnoreCase(name.trim());
     }
 
     private static boolean isUsableSecondary(Display d, int primaryId) {
@@ -246,6 +268,7 @@ public final class SecondaryDisplay {
             implements SurfaceHolder.Callback, View.OnTouchListener {
         private final Activity ownerActivity;
         private SurfaceView surfaceView;
+        private View bootScrim;
         private TextMirror mirror;
         boolean surfaceActive;
         boolean imeActive;
@@ -299,6 +322,16 @@ public final class SecondaryDisplay {
                     new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT));
+            // Solid black scrim shown immediately on boot until Rust presents the first frame.
+            bootScrim = new View(getContext());
+            bootScrim.setBackgroundColor(Color.BLACK);
+            bootScrim.setClickable(false);
+            bootScrim.setFocusable(false);
+            root.addView(
+                    bootScrim,
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
             mirror = new TextMirror(getContext());
             mirror.setDismissListener(new Runnable() {
                 @Override
@@ -333,6 +366,12 @@ public final class SecondaryDisplay {
                 });
             }
             hideSystemBars();
+        }
+
+        void revealSurface() {
+            if (bootScrim != null && bootScrim.getVisibility() != View.GONE) {
+                bootScrim.setVisibility(View.GONE);
+            }
         }
 
         void showTextMirror(String text, int cursor, int anchor, int maxLength, int flags, int generation) {
@@ -483,7 +522,7 @@ public final class SecondaryDisplay {
         private void applySurfaceFrameRate(Surface surface) {
             if (Build.VERSION.SDK_INT >= 30 && bestRefreshRate > 0f && surface != null && surface.isValid()) {
                 try {
-                    surface.setFrameRate(bestRefreshRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                    surface.setFrameRate(bestRefreshRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
                 } catch (Throwable ignored) {
                 }
             }

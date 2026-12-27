@@ -5,6 +5,8 @@
 //! one calls `horizon_client::android`, where the game's Android hooks and its start-up are.
 #![cfg(target_os = "android")]
 
+mod android_tls_mux;
+
 use winit::platform::android::activity::AndroidApp;
 
 /// NativeActivity's entry point (the manifest's `android.app.func_name`): the game of this
@@ -19,13 +21,101 @@ pub unsafe extern "C" fn starling_on_create(
     saved: *mut std::ffi::c_void,
     saved_size: usize,
 ) {
+    // `android-activity` creates the `android_main` thread with `std::thread::spawn`,
+    // which defaults to ~1 MiB on Android unless `RUST_MIN_STACK` is set beforehand.
+    // SAFETY: called once on the UI thread before `android_main` or worker threads spawn.
+    unsafe {
+        if std::env::var_os("RUST_MIN_STACK").is_none() {
+            std::env::set_var("RUST_MIN_STACK", "16777216");
+        }
+    }
     // SAFETY: NativeActivity's own arguments, passed on.
     unsafe { horizon_client::android::on_create(activity, saved, saved_size) }
+}
+
+fn install_android_platform() {
+    use horizon_client::menu_style::{
+        Fonts, MenuStyle, Motion, OverlayColours, SettingsColours, Sizes, Surfaces,
+    };
+    use horizon_theme as theme;
+
+    let (blocks, dark) = (theme::BLOCKS_DARK, theme::DARK);
+    horizon_client::menu_style::install(MenuStyle {
+        settings: SettingsColours {
+            page: blocks.page,
+            ink: blocks.ink,
+            ink_soft: blocks.ink_soft,
+            muted: blocks.muted,
+            outline: blocks.outline,
+            accent: blocks.accent,
+            face: blocks.face,
+            face_hover: 0x6a50e6,
+            success: blocks.success,
+            warn: blocks.warn,
+            danger: blocks.danger,
+        },
+        overlay: OverlayColours {
+            page: dark.page,
+            backdrop_muted: theme::BACKDROP_MUTED,
+            ink: dark.ink,
+            ink_soft: dark.ink_soft,
+            rule: dark.rule,
+            accent: dark.accent,
+            on_accent: dark.on_accent,
+            lit: theme::night::NIGHT.accent,
+            lit_edge: theme::night::NIGHT.accent_hi,
+        },
+        sizes: Sizes {
+            caption: theme::CAPTION.px,
+            label: theme::LABEL.px,
+            ui: theme::UI.px,
+            body: theme::BODY.px,
+            title: theme::TITLE.px,
+            display: theme::DISPLAY.px,
+            micro: theme::MICRO.px,
+            radius: theme::RADIUS,
+            radius_plate: theme::RADIUS_PLATE,
+            control_large: theme::CONTROL_LARGE,
+        },
+        fonts: Some(Fonts {
+            regular: theme::fonts::GEIST_REGULAR,
+            medium: theme::fonts::GEIST_MEDIUM,
+            semibold: theme::fonts::GEIST_SEMIBOLD,
+            mono: theme::fonts::GEIST_MONO,
+        }),
+        surfaces: Surfaces::Flat,
+        motion: Motion {
+            ms: theme::MOVE.ms,
+            curve: theme::MOVE.curve,
+        },
+    });
+    horizon_pack_formats::install();
+    horizon_chunk_native::install();
+    let _ = horizon_pregen_runner::register();
+    let _ = mod_api::__private::initialize();
+    let _ = horizon_engine_slots::install_platform(horizon_engine_slots::Platform {
+        install_packages: mod_api::__private::install_packages,
+        install_registration_data: mod_api::__private::install_registration_data,
+        install_parts: mod_api::__private::install_parts,
+        profiler_is_enabled: mod_api::__private::profiler::is_enabled,
+        profiler_start: mod_api::__private::profiler::start,
+        profiler_stop: mod_api::__private::profiler::stop,
+        profiler_summary: mod_api::__private::profiler::summary,
+        profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
+        profiler_rotate: mod_api::__private::profiler::rotate,
+        profiler_trace_set: mod_api::__private::profiler::trace_set,
+        profiler_trace_take: mod_api::__private::profiler::trace_take,
+        profiler_set_turn: mod_api::__private::profiler::set_turn,
+    });
+    mod_render::render::install();
+    horizon_antidupe::install();
+    horizon_chat_filter::install();
 }
 
 /// android-activity's entry point calls it on the game's thread.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
+    install_android_platform();
     horizon_client::android::main(app);
 }
 

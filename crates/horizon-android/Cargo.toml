@@ -15,7 +15,16 @@ path = "../horizon-client/src/android_lib.rs"
 
 # Everything is Android-only: on other targets the library is empty.
 [target.'cfg(target_os = "android")'.dependencies]
-horizon-client = { path = "../horizon-client", default-features = false }
+horizon-client = { path = "../horizon-client", default-features = false, features = ["horizon-extras"] }
+horizon-theme = { path = "../horizon-theme" }
+horizon-pack-formats = { path = "../horizon-pack-formats" }
+horizon-chunk-native = { path = "../horizon-chunk-native" }
+horizon-engine-slots = { path = "../horizon-engine-slots" }
+mod_api = { package = "horizon-mod-api", path = "../horizon-mod-api" }
+mod_render = { package = "horizon-mod-render", path = "../horizon-mod-render" }
+horizon-antidupe = { path = "../horizon-antidupe" }
+horizon-chat-filter = { path = "../horizon-chat-filter" }
+horizon-pregen-runner = { path = "../horizon-pregen-runner" }
 # The NativeActivity glue (android-activity): `android_main` gets the app.
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 jni = "0.21.1"

@@ -11,6 +11,16 @@ use crate::{
     text::{Style, Text},
 };
 
+/// The screen-owned boundaries between its background, contents and overlays.
+///
+/// Renderers report these while drawing, so the game can dispatch render hooks
+/// with its real client host without lower client systems depending on gameplay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderPhase {
+    Background,
+    Foreground,
+}
+
 /// One GUI call.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
@@ -87,6 +97,30 @@ pub fn fill(out: &mut Vec<Draw>, x0: i32, y0: i32, x1: i32, y1: i32, color: i32)
         color,
     });
 }
+/// What a screen wants drawn behind it, for screens that are Horizon's own.
+///
+/// The panorama is the spinning cube the renderer draws before the HUD, not
+/// something a draw list can hold, so a screen cannot simply emit it: it says
+/// here that it wants one and the renderer obeys. Existing screens that
+/// already show a panorama (the title and the loading screens) decide it
+/// their own way, in `Game::shows_panorama`, and are untouched by this: a
+/// screen that leaves this at [`Backdrop::None`] behaves exactly as before.
+///
+/// This exists so a new Horizon screen can have the menu panorama without
+/// each one growing its own special case in the frame loop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Whatever is already behind the screen: the world, or the flat menu
+    /// background the screen draws itself. The default, and what every
+    /// vanilla screen uses.
+    #[default]
+    None,
+    /// The menu panorama, as the title screen shows it. The screen should
+    /// still draw its own panels over it; the panorama only replaces what
+    /// would otherwise be empty background.
+    Panorama,
+}
+
 pub fn sprite(out: &mut Vec<Draw>, sprite: &str, x: i32, y: i32, w: i32, h: i32) {
     out.push(Draw::Sprite {
         sprite: sprite.to_owned(),
@@ -555,17 +589,17 @@ pub fn button(
     } else {
         "widget/button"
     };
-    sprite(out, &crate::ui::button_take(sprite_id, x, y), x, y, w, h);
-    // A skin whose pressed buttons turn whiter writes on them in its dark ink, unshadowed.
-    let label = match crate::ui::pressed_label() {
-        Some(rgb) if active && highlighted => label.clone().with_style(&Style {
-            shadow_color: Some(0),
-            ..Style::color(rgb)
-        }),
-        _ if active && highlighted => label.clone().with_style(&Style::color(0xFFFFA0)),
-        _ => label.clone(),
+    sprite(out, sprite_id, x, y, w, h);
+    // `AbstractWidget.WithInactiveMessage.defaultInactiveMessage`: an inactive
+    // widget's message is -6250336 (0xFFA0A0A0), not the active white.
+    let inactive;
+    let label = if active {
+        label
+    } else {
+        inactive = label.clone().with_color(0xFFA0_A0A0);
+        &inactive
     };
-    scrolling_string_over_contents(out, m, &label, x, y, w, h, 2, now_ms);
+    scrolling_string_over_contents(out, m, label, x, y, w, h, 2, now_ms);
 }
 /// `Tooltip.splitTooltip` of a widget's tooltip, shown under the mouse.
 pub fn tooltip(out: &mut Vec<Draw>, m: &Measure, message: &Text, mouse: (i32, i32)) {
@@ -596,6 +630,9 @@ pub struct TextField {
     pub width: i32,
     pub height: i32,
     pub focused: bool,
+    /// `EditBox.isEditable`: a read-only field asks for the forbidden sign
+    /// under the pointer instead of the I-beam.
+    pub editable: bool,
     pub text_color: i32,
     pub text_shadow: bool,
     pub hint: Option<Text>,
@@ -640,6 +677,7 @@ impl TextField {
             width,
             height,
             focused: false,
+            editable: true,
             text_color: -2039584,
             text_shadow: true,
             hint: None,
@@ -666,26 +704,36 @@ impl TextField {
     }
     /// `setValue`.
     pub fn set_value(&mut self, m: &Measure, value: &str) {
-        self.value = value.chars().take(self.max_length).collect();
+        self.value = crate::ui::utf16_prefix(value, self.max_length);
         self.move_cursor_to(m, chars(&self.value), false);
         self.set_highlight(m, self.cursor);
     }
     /// `insertText`: replaces the selection within the maximum length. True
-    /// when the value changed (its responder runs).
+    /// when the value changed (its responder runs). The limit is in UTF-16
+    /// code units, as Java's `String.length()` counts them.
     pub fn insert_text(&mut self, m: &Measure, input: &str) -> bool {
         let (start, end) = (
             self.cursor.min(self.highlight),
             self.cursor.max(self.highlight),
         );
-        let room = self.max_length as isize - chars(&self.value) as isize + (end - start) as isize;
-        if room <= 0 {
+        let selected_units: usize = self
+            .value
+            .chars()
+            .skip(start)
+            .take(end - start)
+            .map(char::len_utf16)
+            .sum();
+        let room = self
+            .max_length
+            .saturating_sub(crate::ui::utf16_len(&self.value) - selected_units);
+        if room == 0 {
             return false;
         }
         let filtered: String = input
             .chars()
             .filter(|c| *c >= ' ' && *c != '\u{7f}' && *c != '§')
             .collect();
-        let insert: String = filtered.chars().take(room as usize).collect();
+        let insert = crate::ui::utf16_prefix(&filtered, room);
         let n = chars(&insert);
         self.value = format!(
             "{}{}{}",
@@ -829,12 +877,31 @@ impl TextField {
         self.set_cursor(m, pos);
         self.set_highlight(m, pos);
     }
-    /// `onClick`: the cursor where the mouse is (`findClickedPositionInText`).
-    pub fn click(&mut self, m: &Measure, x: f64, extend: bool) {
-        let pos = (x.floor() as i32 - self.text_x()).min(self.inner_width());
+    /// `findClickedPositionInText`: the character boundary under `x`.
+    fn clicked_position(&self, m: &Measure, x: f64) -> usize {
+        let pos = (x.floor() as i32 - self.text_x()).clamp(0, self.inner_width());
         let rest = sub(&self.value, self.display, chars(&self.value));
-        let at = self.display + m.plain(&rest, pos, false);
-        self.move_cursor_to(m, at, extend);
+        self.display + m.plain(&rest, pos, false)
+    }
+    /// `onClick`: the cursor where the mouse is (`findClickedPositionInText`).
+    /// `EditBox.onClick` / `MultiLineEditBox.onClick`: a double click selects
+    /// the word the pointer is in (`EditBox.selectWord`), any other click
+    /// places the caret there.
+    pub fn click(&mut self, m: &Measure, x: f64, extend: bool, double: bool) {
+        let at = self.clicked_position(m, x);
+        if double {
+            let start = crate::ui::word_position(&self.value, -1, at);
+            let end = crate::ui::word_position(&self.value, 1, at);
+            self.move_cursor_to(m, start, false);
+            self.move_cursor_to(m, end, true);
+        } else {
+            self.move_cursor_to(m, at, extend);
+        }
+    }
+    /// `EditBox.onDrag`: the selection follows the pointer.
+    pub fn drag_to(&mut self, m: &Measure, x: f64) {
+        let at = self.clicked_position(m, x);
+        self.move_cursor_to(m, at, true);
     }
     pub fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x as f64
@@ -851,6 +918,21 @@ impl TextField {
         blink_ms: u64,
         format: Option<&dyn Fn(&str, usize) -> Text>,
     ) {
+        self.draw_hovered(out, m, blink_ms, format, false);
+    }
+    /// [`Self::draw`] with the pointer's hover over the field: a hovered box
+    /// asks for the I-beam, or the forbidden sign when it takes no input
+    /// (`EditBox.handleCursor`), and is highlighted (`isHighlighted`); not
+    /// hovered asks for nothing.
+    pub fn draw_hovered(
+        &self,
+        out: &mut Vec<Draw>,
+        m: &Measure,
+        blink_ms: u64,
+        format: Option<&dyn Fn(&str, usize) -> Text>,
+        hovered: bool,
+    ) {
+        crate::widgets::text_cursor(hovered, self.editable);
         let rect = [
             self.x as f32,
             self.y as f32,
@@ -859,11 +941,15 @@ impl TextField {
         ];
         crate::widgets::target_as(rect, crate::widgets::Kind::Field);
         crate::widgets::narratable(|| {
-            crate::widgets::Narratable::edit_box(self.message.clone(), self.value.clone(), rect)
+            let value = match format {
+                Some(f) => f(&self.value, 0).plain(),
+                None => self.value.clone(),
+            };
+            crate::widgets::Narratable::edit_box(self.message.clone(), value, rect)
                 .focused(self.focused)
         });
         if self.bordered {
-            let s = if self.focused {
+            let s = if self.focused || hovered {
                 "widget/text_field_highlighted"
             } else {
                 "widget/text_field"
@@ -897,7 +983,8 @@ impl TextField {
             text_as_typed(out, t, draw_x, ty, color, self.text_shadow);
             draw_x += w + 1;
         }
-        let insert = self.cursor < len || len >= self.max_length;
+        // `value.length() >= maxLength` is Java's length: UTF-16 units.
+        let insert = self.cursor < len || crate::ui::utf16_len(&self.value) >= self.max_length;
         let mut cursor_x = draw_x;
         if !on_screen {
             cursor_x = if rel_cursor > 0 { tx + self.width } else { tx };
@@ -960,13 +1047,33 @@ impl TextField {
     }
 }
 
-/// Draws the calls with the HUD batch: sprites nine-sliced, textures from
-/// the atlas (`textures/gui/x.png` is `gui/x`; tiled textures from their
-/// corner), scissor clipping, and the tooltip at the mouse.
-pub fn paint(batch: &mut HudBatch, atlas: &HudAtlas, draws: &[Draw]) {
-    let mut clip: Option<(usize, [i32; 4])> = None;
+/// `ScreenRectangle.intersection`: the part of both rectangles, or
+/// `ScreenRectangle.empty()` (`0, 0, 0, 0`, which clips everything) when they
+/// do not overlap.
+fn intersect(a: [i32; 4], b: [i32; 4]) -> [i32; 4] {
+    let rect = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ];
+    if rect[0] < rect[2] && rect[1] < rect[3] {
+        rect
+    } else {
+        [0, 0, 0, 0]
+    }
+}
+
+/// Paint the screen's contents and return its deferred tooltip's draw index.
+/// The screen owner paints that tooltip after its foreground render boundary.
+pub fn paint(batch: &mut HudBatch, atlas: &HudAtlas, draws: &[Draw]) -> Option<usize> {
+    // `GuiGraphicsExtractor.ScissorStack`: a scissor clips what is drawn since
+    // it opened, cut to the screen while none is open and to the one around it
+    // otherwise; closing it puts the enclosing one back.
+    let screen = [0, 0, batch.width as i32, batch.height as i32];
+    let mut clips: Vec<(usize, [i32; 4])> = Vec::new();
     let mut tooltip = None;
-    for d in draws {
+    for (index, d) in draws.iter().enumerate() {
         match d {
             Draw::Sprite {
                 sprite,
@@ -997,37 +1104,48 @@ pub fn paint(batch: &mut HudBatch, atlas: &HudAtlas, draws: &[Draw]) {
                 tex,
                 color,
             } => {
-                let key = texture
+                let texture = texture.strip_prefix("minecraft:").unwrap_or(texture);
+                let texture = texture
                     .trim_start_matches("textures/")
                     .trim_end_matches(".png");
-                let key = if atlas.sprites.contains_key(key) {
-                    key
+                let key = if atlas.sprites.contains_key(texture) {
+                    texture
                 } else {
                     "misc/unknown_pack"
                 };
                 let color = crate::hud_layout::abgr(*color as u32);
-                if src[0] == tex[0] && src[1] == tex[1]
-                    || (*u == 0.0 && *v == 0.0 && src[0] <= tex[0] && src[1] <= tex[1])
-                {
-                    if let Some(mut r) = atlas.sprites.get(key).copied() {
-                        let (du, dv) = (r.u1 - r.u0, r.v1 - r.v0);
-                        r.u1 = r.u0 + du * src[0] as f32 / tex[0] as f32;
-                        r.v1 = r.v0 + dv * src[1] as f32 / tex[1] as f32;
-                        batch.rect_uv(*x as f32, *y as f32, *w as f32, *h as f32, r, color);
-                    }
-                } else {
-                    crate::ui::tiled(
-                        batch,
-                        atlas,
-                        key,
-                        *x as f32,
-                        *y as f32,
-                        *w as f32,
-                        *h as f32,
-                        tex[0] as f32,
-                        color,
-                    );
-                }
+                batch.pack_blit(
+                    atlas,
+                    texture,
+                    [*x as f32, *y as f32, *w as f32, *h as f32],
+                    [*u, *v, src[0] as f32, src[1] as f32],
+                    [tex[0] as f32, tex[1] as f32],
+                    color,
+                    |batch| {
+                        if src[0] == tex[0] && src[1] == tex[1]
+                            || (*u == 0.0 && *v == 0.0 && src[0] <= tex[0] && src[1] <= tex[1])
+                        {
+                            if let Some(mut r) = atlas.sprites.get(key).copied() {
+                                let (du, dv) = (r.u1 - r.u0, r.v1 - r.v0);
+                                r.u1 = r.u0 + du * src[0] as f32 / tex[0] as f32;
+                                r.v1 = r.v0 + dv * src[1] as f32 / tex[1] as f32;
+                                batch.rect_uv(*x as f32, *y as f32, *w as f32, *h as f32, r, color);
+                            }
+                        } else {
+                            crate::ui::tiled(
+                                batch,
+                                atlas,
+                                key,
+                                *x as f32,
+                                *y as f32,
+                                *w as f32,
+                                *h as f32,
+                                tex[0] as f32,
+                                color,
+                            );
+                        }
+                    },
+                );
             }
             Draw::Fill {
                 x0,
@@ -1068,202 +1186,39 @@ pub fn paint(batch: &mut HudBatch, atlas: &HudAtlas, draws: &[Draw]) {
                 );
             }
             Draw::Scissor { x0, y0, x1, y1 } => {
-                clip = Some((batch.vertices.len(), [*x0, *y0, *x1, *y1]))
+                let outer = clips.last().map_or(screen, |&(_, rect)| rect);
+                clips.push((batch.vertices.len(), intersect(outer, [*x0, *y0, *x1, *y1])));
             }
             Draw::NoScissor => {
-                if let Some((start, [x0, y0, x1, y1])) = clip.take() {
+                if let Some((start, [x0, y0, x1, y1])) = clips.pop() {
                     batch.clip_since(start, x0 as f32, y0 as f32, x1 as f32, y1 as f32);
                 }
             }
-            Draw::Tooltip { lines, x, y } => {
-                tooltip = Some((lines.clone(), (*x as f32, *y as f32)))
-            }
+            Draw::Tooltip { .. } => tooltip = Some(index),
         }
     }
-    if let Some((lines, at)) = tooltip {
-        crate::ui::tooltip(batch, atlas, &lines, at);
+    tooltip
+}
+
+/// Paint the tooltip deferred by [`paint`], borrowing the same draw list.
+pub fn paint_tooltip(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    draws: &[Draw],
+    tooltip: Option<usize>,
+) {
+    if let Some(index) = tooltip
+        && let Draw::Tooltip { lines, x, y } = &draws[index]
+    {
+        crate::ui::tooltip(batch, atlas, lines, (*x as f32, *y as f32));
     }
 }
 
 #[cfg(test)]
-mod button_label_tests {
-    use super::*;
+mod button_label_tests;
 
-    fn atlas() -> HudAtlas {
-        HudAtlas::build(std::path::Path::new("/nonexistent/horizon-test-assets")).unwrap()
-    }
-    /// A label made of `n` copies of one letter.
-    fn label(n: usize) -> Text {
-        Text::literal("W".repeat(n))
-    }
-    /// The calls of one button: its sprite, then (the scissor,) the label.
-    fn draw(m: &Measure, text: &Text, w: i32, now_ms: i64) -> Vec<Draw> {
-        let mut out = Vec::new();
-        button(&mut out, m, text, 10, 20, w, 20, true, false, now_ms);
-        out
-    }
-    fn scissor_of(draws: &[Draw]) -> Option<[i32; 4]> {
-        draws.iter().find_map(|d| match d {
-            Draw::Scissor { x0, y0, x1, y1 } => Some([*x0, *y0, *x1, *y1]),
-            _ => None,
-        })
-    }
-    fn text_x(draws: &[Draw]) -> i32 {
-        draws
-            .iter()
-            .find_map(|d| match d {
-                Draw::Text { x, .. } => Some(*x),
-                _ => None,
-            })
-            .expect("the label is drawn")
-    }
-    /// A button `overflow` px too narrow for `text`, whatever the font.
-    fn width_overflowing_by(m: &Measure, text: &Text, overflow: i32) -> i32 {
-        m.width(text) - overflow + 4
-    }
+#[cfg(test)]
+mod scissor_tests;
 
-    /// `defaultScrollingHelper`: `pos` runs from the far end (`maxPosition`, at
-    /// time 0) to 0 at half the period (`max(maxPosition * 0.5, 3)` seconds)
-    /// and back, with `maxPosition / 2` a quarter of the way.
-    #[test]
-    fn the_offset_follows_the_vanilla_period_and_easing() {
-        // 8 px over: a 4 s period. At 3 s the cosine is a hair below 0, so
-        // `pos` is a hair below 4 and the `(int)` cast truncates it to 3.
-        let at = |ms| scroll_offset(8, ms);
-        assert_eq!(
-            [at(0), at(1000), at(2000), at(3000), at(4000)],
-            [8, 4, 0, 3, 8]
-        );
-        // 1 px over: the 3 s minimum period, so 1.5 s is the other end.
-        assert_eq!([scroll_offset(1, 0), scroll_offset(1, 1500)], [1, 0]);
-        // 40 px over: a 20 s period.
-        assert_eq!(
-            [
-                scroll_offset(40, 0),
-                scroll_offset(40, 5000),
-                scroll_offset(40, 10000),
-                scroll_offset(40, 20000)
-            ],
-            [40, 20, 0, 40]
-        );
-        // It never leaves [0, maxPosition], and the minimum period is 3 s even
-        // for a tiny overflow.
-        for max in 1..200 {
-            for ms in (0..60_000).step_by(37) {
-                let pos = scroll_offset(max, ms);
-                assert!((0..=max).contains(&pos), "{max} {ms} {pos}");
-            }
-        }
-        assert_eq!(scroll_offset(2, 1500), 0);
-        // tools/test_pack_screen_parity.py runs vanilla's own
-        // `defaultScrollingHelper` at fixed clocks for the scrolling labels.
-    }
-
-    /// The bug: a label wider than the button panicked in `i32::clamp`. Now it
-    /// is left-aligned, clipped to the button's contents and slides with the
-    /// clock, and every pixel of it stays inside that box.
-    #[test]
-    fn a_label_wider_than_its_button_scrolls_inside_its_box() {
-        let atlas = atlas();
-        let m = Measure(&atlas.font);
-        let text = label(24);
-        let w = width_overflowing_by(&m, &text, 8);
-        let (left, right) = (10 + 2, 10 + w - 2);
-        for (ms, x) in [(0, left - 8), (1000, left - 4), (2000, left)] {
-            let draws = draw(&m, &text, w, ms);
-            assert_eq!(scissor_of(&draws), Some([left, 20, right, 40]), "{ms}");
-            assert_eq!(text_x(&draws), x, "{ms}");
-            // The scissor wraps the text and nothing else.
-            assert!(matches!(draws[1], Draw::Scissor { .. }));
-            assert!(matches!(draws[2], Draw::Text { .. }));
-            assert_eq!(draws[3], Draw::NoScissor);
-            assert_eq!(draws.len(), 4);
-            // Painted, no vertex of the label leaves the box.
-            let mut batch = HudBatch::new([320, 240]);
-            paint(&mut batch, &atlas, &draws[1..]);
-            assert!(!batch.vertices.is_empty());
-            for v in &batch.vertices {
-                assert!(
-                    (left as f32..=right as f32).contains(&v.pos[0])
-                        && (20.0..=40.0).contains(&v.pos[1]),
-                    "{ms}: {:?}",
-                    v.pos
-                );
-            }
-        }
-    }
-
-    /// A label as wide as the room is centred as before and takes no scissor;
-    /// one pixel more scrolls.
-    #[test]
-    fn the_scroll_starts_one_pixel_past_the_room() {
-        let atlas = atlas();
-        let m = Measure(&atlas.font);
-        let text = label(10);
-        let lw = m.width(&text);
-        let fits = draw(&m, &text, lw + 4, 0);
-        assert_eq!(scissor_of(&fits), None);
-        assert_eq!(text_x(&fits), 10 + 2);
-        assert_eq!(fits.len(), 2);
-        let over = draw(&m, &text, lw + 3, 0);
-        assert_eq!(scissor_of(&over), Some([12, 20, 10 + lw + 3 - 2, 40]));
-        // maxPosition 1: the far end at time 0, the near one 1.5 s later.
-        assert_eq!(text_x(&over), 12 - 1);
-        assert_eq!(text_x(&draw(&m, &text, lw + 3, 1500)), 12);
-    }
-
-    /// A label that fits stays where it was: centred on the button.
-    #[test]
-    fn a_label_that_fits_is_centred() {
-        let atlas = atlas();
-        let m = Measure(&atlas.font);
-        let text = label(6);
-        let lw = m.width(&text);
-        for w in [lw + 5, lw + 6, 150, 200] {
-            let draws = draw(&m, &text, w, 12345);
-            assert_eq!(scissor_of(&draws), None);
-            let (left, right) = (10 + 2, 10 + w - 2);
-            assert_eq!(text_x(&draws), (left + right) / 2 - lw / 2, "{w}");
-        }
-    }
-
-    /// An empty label, and a button too narrow to hold anything (a 1-px one
-    /// has a negative room), neither panic nor draw outside it.
-    #[test]
-    fn empty_labels_and_tiny_buttons_do_not_panic() {
-        let atlas = atlas();
-        let m = Measure(&atlas.font);
-        for text in [Text::empty(), label(1), label(30)] {
-            for w in [-5, 0, 1, 2, 3, 4, 5, 150] {
-                for ms in [0, 1, 1499, 1500, 123_456_789] {
-                    let draws = draw(&m, &text, w, ms);
-                    let mut batch = HudBatch::new([320, 240]);
-                    paint(&mut batch, &atlas, &draws);
-                    if let Some([x0, _, x1, _]) = scissor_of(&draws) {
-                        // Whatever scrolled is clipped to the (maybe empty) box.
-                        for v in batch.vertices.iter().skip(sprite_vertices(&atlas, w)) {
-                            assert!(
-                                x1 <= x0 || (x0 as f32..=x1 as f32).contains(&v.pos[0]),
-                                "{w} {ms}: {:?}",
-                                v.pos
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        // 4 px wide leaves no room: an empty label fits it (0 <= 0).
-        assert_eq!(scissor_of(&draw(&m, &Text::empty(), 4, 0)), None);
-        // 1 px wide: the room is -3 px, even an empty label overflows it.
-        assert!(scissor_of(&draw(&m, &Text::empty(), 1, 0)).is_some());
-    }
-
-    /// The vertices of the button's sprite alone.
-    fn sprite_vertices(atlas: &HudAtlas, w: i32) -> usize {
-        let mut batch = HudBatch::new([320, 240]);
-        let mut out = Vec::new();
-        sprite(&mut out, "widget/button", 10, 20, w, 20);
-        paint(&mut batch, atlas, &out);
-        batch.vertices.len()
-    }
-}
+#[cfg(test)]
+mod max_length_tests;

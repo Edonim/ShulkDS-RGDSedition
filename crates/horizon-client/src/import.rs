@@ -70,14 +70,16 @@ pub fn classify(path: &Path) -> (Kind, String) {
     }
     if names
         .iter()
-        .any(|n| n == horizon_mods::index::native::MANIFEST)
+        .any(|n| n == "horizon-native.json")
     {
         return (Kind::NativeMod, String::new());
     }
-    if let Some(prefix) = found("horizon-mod.toml") {
+    if let Some(prefix) = found(horizon_mod_package::SHULK_MANIFEST)
+        .or_else(|| found("horizon-mod.toml"))
+    {
         return (Kind::Mod, prefix);
     }
-    if ext == "hmod" {
+    if ext == "hmod" || ext == "smod" {
         return (Kind::Mod, String::new());
     }
     if let Some(prefix) = found("level.dat") {
@@ -203,7 +205,15 @@ pub fn install(path: &Path, name: &str, places: &Places) -> Result<Installed, St
             let dir = places.game.join("horizon-mods");
             fs::create_dir_all(&dir).map_err(fail)?;
             if prefix.is_empty() {
-                copy_file(path, &unique(&dir, &title, ".hmod")).map_err(fail)?;
+                let ext = if Path::new(name)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("smod"))
+                {
+                    ".smod"
+                } else {
+                    ".hmod"
+                };
+                copy_file(path, &unique(&dir, &title, ext)).map_err(fail)?;
             } else {
                 extract_into(path, &prefix, &unique(&dir, &title, ""), &[]).map_err(fail)?;
             }
@@ -212,7 +222,7 @@ pub fn install(path: &Path, name: &str, places: &Places) -> Result<Installed, St
             )
         }
         Kind::NativeMod => {
-            let bundle = horizon_mods::index::native::Bundle::read(path)
+            let bundle = horizon_mod_package::index::native::Bundle::read(path)
                 .map_err(|e| format!("{name} can't be added: {e}"))?;
             let id = bundle.manifest.id;
             let dir = places.game.join("horizon-native-mods");

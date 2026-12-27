@@ -42,6 +42,11 @@ pub fn choose(dir: &Path, name: &str) -> Result<(), String> {
         .map_err(|e| format!("could not keep the name: {e}"))
 }
 
+/// The name kept in `dir`, if there is one; nothing is created.
+pub fn kept(dir: &Path) -> Option<String> {
+    value(dir, NAME).filter(|name| is_valid(name))
+}
+
 /// The name the player chose, if they chose one.
 pub fn chosen(dir: &Path) -> Option<String> {
     if value(dir, CHOSEN).as_deref() != Some("true") {

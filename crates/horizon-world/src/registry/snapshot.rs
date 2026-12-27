@@ -34,6 +34,8 @@ pub(crate) struct Snapshot {
     collided: Vec<(WireState, u32)>,
     /// Block name → default state id.
     defaults: Vec<(u32, u32)>,
+    /// Mod block name → its template's.
+    templates: Vec<(u32, u32)>,
 }
 
 /// The snapshot's string table while it is written: indexes each new string.
@@ -69,6 +71,7 @@ pub(crate) fn capture(registry: &BlockRegistry, flags: &[(bool, bool)]) -> Snaps
         index: HashMap::new(),
     };
     let states = registry
+        .data
         .states
         .iter()
         .map(|state| strings.state(state))
@@ -77,16 +80,29 @@ pub(crate) fn capture(registry: &BlockRegistry, flags: &[(bool, bool)]) -> Snaps
         .iter()
         .map(|&(air, fluid)| air as u8 | ((fluid as u8) << 1))
         .collect();
-    let ids = registry.ids.iter().map(|(&key, &id)| (key, id)).collect();
+    let ids = registry
+        .data
+        .ids
+        .iter()
+        .map(|(&key, &id)| (key, id))
+        .collect();
     let collided = registry
+        .data
         .collided
         .iter()
         .map(|(state, id)| (strings.state(state), id.0))
         .collect();
     let defaults = registry
+        .data
         .defaults
         .iter()
         .map(|(name, id)| (strings.get(name.as_str()), id.0))
+        .collect();
+    let templates = registry
+        .data
+        .templates
+        .iter()
+        .map(|(name, template)| (strings.get(name), strings.get(template)))
         .collect();
     Snapshot {
         strings: strings.strings,
@@ -95,6 +111,7 @@ pub(crate) fn capture(registry: &BlockRegistry, flags: &[(bool, bool)]) -> Snaps
         ids,
         collided,
         defaults,
+        templates,
     }
 }
 
@@ -106,6 +123,7 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
         ids,
         collided,
         defaults,
+        templates,
     } = snapshot;
     if states.is_empty()
         || states.len() > i32::MAX as usize
@@ -113,6 +131,7 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
         || flags.iter().any(|f| *f > 3)
         || ids.len() > states.len()
         || collided.len() > states.len()
+        || defaults.len() > states.len()
     {
         return Err(invalid("cached registry size mismatch"));
     }
@@ -123,7 +142,12 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
             .copied()
             .ok_or_else(|| invalid("cached registry string out of range"))
     };
-    let state_of = |wire: WireState| -> io::Result<BlockState> {
+    let mut state_of = |wire: WireState| -> io::Result<BlockState> {
+        // No block has more than a handful of properties; a crafted cache
+        // file could otherwise make restore build tens of millions of pairs.
+        if wire.properties.len() > 32 {
+            return Err(invalid("cached registry properties too large"));
+        }
         let properties = wire
             .properties
             .iter()
@@ -131,12 +155,12 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
             .collect::<io::Result<Vec<_>>>()?;
         Ok(BlockState {
             name: (*at(wire.name)?).clone(),
-            properties: BlockProperties::from_shared(properties),
+            properties: BlockProperties::from_shared_list(properties, &mut shared),
         })
     };
     let states = states
         .into_iter()
-        .map(state_of)
+        .map(&mut state_of)
         .collect::<io::Result<Vec<_>>>()?;
     // `from_states` puts every state in `ids` or `collided`: require that.
     let mut seen = vec![false; states.len()];
@@ -183,13 +207,24 @@ pub(crate) fn restore(snapshot: Snapshot) -> io::Result<(BlockRegistry, Vec<(boo
             return Err(invalid("cached registry defaults duplicate a name"));
         }
     }
+    let templates = templates
+        .into_iter()
+        .map(|(name, template)| Ok(((*at(name)?).clone(), (*at(template)?).clone())))
+        .collect::<io::Result<_>>()?;
     let flags = flags.iter().map(|f| (f & 1 != 0, f & 2 != 0)).collect();
     Ok((
         BlockRegistry {
-            states,
-            ids: id_map,
-            collided: collided_map,
-            defaults: default_map,
+            mod_worker_resource: std::sync::OnceLock::new(),
+            code_block_owners: std::sync::OnceLock::new(),
+            structure_block_entity_transform: std::sync::OnceLock::new(),
+            data: std::sync::Arc::new(super::data::Data {
+                states,
+                ids: id_map,
+                collided: collided_map,
+                defaults: default_map,
+                templates,
+            }),
+            saved_states: Default::default(),
         },
         flags,
     ))
@@ -261,5 +296,14 @@ mod tests {
         let mut snapshot = capture(&registry, &flags);
         snapshot.flags[0] = 4;
         assert!(restore(snapshot).is_err(), "unused flag bits");
+        let mut snapshot = capture(&registry, &flags);
+        // One default more than there are states trips the cap.
+        while snapshot.defaults.len() <= snapshot.states.len() {
+            snapshot.defaults.push(snapshot.defaults[0]);
+        }
+        assert!(restore(snapshot).is_err(), "too many defaults");
+        let mut snapshot = capture(&registry, &flags);
+        snapshot.states[0].properties = vec![(0, 0); 33];
+        assert!(restore(snapshot).is_err(), "too many properties");
     }
 }

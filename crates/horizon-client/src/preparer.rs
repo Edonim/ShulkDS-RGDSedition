@@ -45,6 +45,14 @@ pub fn clear() {
     }
 }
 
+/// Clear a failed preparer stage so a retry can re-download missing or stale files.
+pub fn clear_failed() {
+    let mut stage = shared();
+    if matches!(*stage, Stage::Failed(_)) {
+        *stage = Stage::Idle;
+    }
+}
+
 /// Whether it is under way.
 pub fn running() -> bool {
     matches!(
@@ -298,6 +306,47 @@ pub fn put_shader_pack(game_folder: &Path) {
     }
 }
 
+/// Bundled `.smod` packages shipped inside the APK (`assets/smods/*.smod`), placed in
+/// `horizon-mods/` of the game folder only when the app carries a newer copy than last placed,
+/// so a mod the player deletes stays deleted until an update brings a new one.
+pub fn put_bundled_smods(game_folder: &Path) {
+    put_bundled_smods_with(
+        game_folder,
+        &crate::logging::private_home(),
+        crate::platform::asset,
+    );
+}
+
+const BUNDLED_SMODS: &[&str] = &["tree_capitator.smod", "vein_miner.smod"];
+
+fn put_bundled_smods_with<F>(game_folder: &Path, private_home: &Path, mut load_asset: F)
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let dir = game_folder.join("horizon-mods");
+    for &file in BUNDLED_SMODS {
+        let asset_path = format!("smods/{file}");
+        let Some(bytes) = load_asset(&asset_path) else {
+            continue;
+        };
+        let stamp = format!("{}-{:08x}", bytes.len(), crc32(&bytes));
+        let marker = private_home.join(format!(".smod-{file}"));
+        if std::fs::read_to_string(&marker).ok().as_deref() == Some(&stamp) {
+            continue;
+        }
+        match std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(dir.join(file), &bytes))
+            .and_then(|()| std::fs::write(&marker, &stamp))
+        {
+            Ok(()) => log::info!("ShulkDS: bundled {file} put in {}", dir.display()),
+            Err(e) => log::warn!(
+                "ShulkDS: bundled {file} could not be put in {}: {e}",
+                dir.display()
+            ),
+        }
+    }
+}
+
 /// CRC-32 (IEEE), to tell one skin from the next.
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = !0u32;
@@ -347,4 +396,53 @@ fn unpack(bytes: &[u8], dir: &Path) -> Result<(), String> {
         std::io::copy(&mut entry, &mut file).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod bundled_smods_tests {
+    use super::*;
+
+    #[test]
+    fn puts_only_tree_capitator_and_vein_miner_and_respects_user_deletion_until_updated() {
+        let root = std::env::temp_dir().join(format!(
+            "shulkds-bundled-smods-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("game");
+        let private = root.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+
+        let v1_tree = b"tree-v1".to_vec();
+        let v1_vein = b"vein-v1".to_vec();
+        put_bundled_smods_with(&game, &private, |name| match name {
+            "smods/tree_capitator.smod" => Some(v1_tree.clone()),
+            "smods/vein_miner.smod" => Some(v1_vein.clone()),
+            _ => None,
+        });
+
+        let mods = game.join("horizon-mods");
+        assert_eq!(std::fs::read(mods.join("tree_capitator.smod")).unwrap(), v1_tree);
+        assert_eq!(std::fs::read(mods.join("vein_miner.smod")).unwrap(), v1_vein);
+
+        // User deletes tree_capitator.smod; same version must not re-install it.
+        std::fs::remove_file(mods.join("tree_capitator.smod")).unwrap();
+        put_bundled_smods_with(&game, &private, |name| match name {
+            "smods/tree_capitator.smod" => Some(v1_tree.clone()),
+            "smods/vein_miner.smod" => Some(v1_vein.clone()),
+            _ => None,
+        });
+        assert!(!mods.join("tree_capitator.smod").exists());
+
+        // App update ships newer bytes for tree_capitator.smod; it gets placed again.
+        let v2_tree = b"tree-v2-updated".to_vec();
+        put_bundled_smods_with(&game, &private, |name| match name {
+            "smods/tree_capitator.smod" => Some(v2_tree.clone()),
+            "smods/vein_miner.smod" => Some(v1_vein.clone()),
+            _ => None,
+        });
+        assert_eq!(std::fs::read(mods.join("tree_capitator.smod")).unwrap(), v2_tree);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
