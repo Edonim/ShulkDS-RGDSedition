@@ -382,7 +382,7 @@ mod backend {
     }
 
     pub fn game_mod_api_level() -> Option<u32> {
-        Some(horizon_mods::api_level::LEVEL)
+        None
     }
 }
 

@@ -35,10 +35,40 @@ pub fn files_root() -> PathBuf {
     crate::logging::private_home().join("minecraft")
 }
 
-/// The server jar the last complete download fetched, for the preparer (preparer.rs).
+/// Whether `root` holds a complete, hash-verified download matching `expected_version`.
+/// Rejects markers left by older releases (for example, 26.3 files after upgrading to 26.4.1)
+/// or missing manifests/jars so Setup fetches the new version instead of softlocking in preparer.
+fn files_ready_at(root: &std::path::Path, expected_version: &str) -> bool {
+    let Ok(bytes) = std::fs::read(root.join(FILES_DONE)) else {
+        return false;
+    };
+    let Ok(done) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    if done["version"].as_str() != Some(expected_version) {
+        return false;
+    }
+    let manifest = root
+        .join("versions")
+        .join(expected_version)
+        .join(format!("{expected_version}.json"));
+    manifest.is_file()
+        && done["client"]
+            .as_str()
+            .is_some_and(|p| std::path::Path::new(p).is_file())
+        && done["server"]
+            .as_str()
+            .is_some_and(|p| std::path::Path::new(p).is_file())
+}
+
+/// The server jar the last complete download fetched for the pinned version, for the preparer (preparer.rs).
 pub fn server_jar() -> Option<PathBuf> {
+    let expected = Pins::starling().version;
     let done: serde_json::Value =
         serde_json::from_slice(&std::fs::read(files_root().join(FILES_DONE)).ok()?).ok()?;
+    if done["version"].as_str() != Some(expected.as_str()) {
+        return None;
+    }
     done["server"]
         .as_str()
         .map(PathBuf::from)
@@ -197,9 +227,22 @@ pub fn files() -> Files {
     let mut s = shared();
     if !s.files_seen {
         s.files_seen = true;
-        if s.files == Files::Missing && files_root().join(FILES_DONE).exists() {
+        if s.files == Files::Missing && files_ready_at(&files_root(), &Pins::starling().version) {
             s.files = Files::Ready;
         }
+    }
+    s.files.clone()
+}
+
+/// Re-check the downloaded files on disk (used when retrying after a preparer failure).
+pub fn recheck_files() -> Files {
+    let mut s = shared();
+    if s.files == Files::Ready {
+        s.files = Files::Missing;
+    }
+    s.files_seen = true;
+    if s.files == Files::Missing && files_ready_at(&files_root(), &Pins::starling().version) {
+        s.files = Files::Ready;
     }
     s.files.clone()
 }
@@ -242,6 +285,16 @@ pub fn player_skin() -> Option<(String, bool)> {
     match player()? {
         starling_account::Player::Account(account) if account.provider == Provider::Microsoft => {
             account.skin.map(|(url, model)| (url, model == "slim"))
+        }
+        _ => None,
+    }
+}
+
+/// The playing Microsoft account's active cape URL as last saved in `accounts.json`.
+pub fn player_cape() -> Option<String> {
+    match player()? {
+        starling_account::Player::Account(account) if account.provider == Provider::Microsoft => {
+            account.cape
         }
         _ => None,
     }
@@ -593,5 +646,65 @@ pub fn download_files() {
 pub fn cancel_download() {
     if let Some(cancel) = shared().files_cancel.take() {
         cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod files_ready_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_stale_version_and_missing_manifest_or_jars() {
+        let root = std::env::temp_dir().join(format!("shulkds-files-ready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let v_old = root.join("versions/26.3");
+        let v_new = root.join("versions/26.4.1");
+        std::fs::create_dir_all(&v_old).unwrap();
+        std::fs::create_dir_all(&v_new).unwrap();
+        let client_old = v_old.join("26.3.jar");
+        let server_old = root.join("server-26.3.jar");
+        let client_new = v_new.join("26.4.1.jar");
+        let server_new = root.join("server-26.4.1.jar");
+        let manifest_new = v_new.join("26.4.1.json");
+        std::fs::write(&client_old, b"c").unwrap();
+        std::fs::write(&server_old, b"s").unwrap();
+        std::fs::write(&client_new, b"c").unwrap();
+        std::fs::write(&server_new, b"s").unwrap();
+
+        // Stale 26.3 marker must not count as ready for 26.4.1.
+        std::fs::write(
+            root.join(FILES_DONE),
+            serde_json::json!({
+                "version": "26.3",
+                "client": client_old,
+                "server": server_old,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!files_ready_at(&root, "26.4.1"));
+
+        // Matching version without version JSON manifest must not count as ready.
+        std::fs::write(
+            root.join(FILES_DONE),
+            serde_json::json!({
+                "version": "26.4.1",
+                "client": client_new,
+                "server": server_new,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!files_ready_at(&root, "26.4.1"));
+
+        // Complete 26.4.1 marker with manifest and both jars is ready.
+        std::fs::write(&manifest_new, b"{}").unwrap();
+        assert!(files_ready_at(&root, "26.4.1"));
+
+        // Deleting the server jar invalidates readiness.
+        std::fs::remove_file(&server_new).unwrap();
+        assert!(!files_ready_at(&root, "26.4.1"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

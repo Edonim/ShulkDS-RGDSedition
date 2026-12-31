@@ -536,6 +536,12 @@ pub fn ime_height() -> u32 {
         .max(SECONDARY_IME_HEIGHT.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// Whether the device has a gyroscope sensor (StarlingActivity.hasGyroscope).
+pub fn has_gyroscope() -> bool {
+    with_activity(|env, activity| env.call_method(activity, "hasGyroscope", "()Z", &[])?.z())
+        .unwrap_or(false)
+}
+
 /// Start or stop listening to the gyroscope (StarlingActivity.gyroscope); false when the phone
 /// has none.
 pub fn gyroscope(on: bool) -> bool {
@@ -560,6 +566,20 @@ pub fn take_gyro() -> Option<[f32; 3]> {
             let turned = env.call_method(activity, "takeGyro", "()[F", &[])?.l()?;
             let turned = jni::objects::JFloatArray::from(turned);
             let mut out = [0.0f32; 3];
+            env.get_float_array_region(&turned, 0, &mut out)?;
+            Ok(out)
+        })
+    })
+}
+
+/// What the gyroscope turned since the last call (radians about the device's x, y and z), the
+/// display's rotation, and integrated sample time in seconds (StarlingActivity.takeGyro3).
+pub fn take_gyro3() -> Option<[f32; 5]> {
+    with_activity(|env, activity| {
+        env.with_local_frame(4, |env| {
+            let turned = env.call_method(activity, "takeGyro3", "()[F", &[])?.l()?;
+            let turned = jni::objects::JFloatArray::from(turned);
+            let mut out = [0.0f32; 5];
             env.get_float_array_region(&turned, 0, &mut out)?;
             Ok(out)
         })
@@ -681,6 +701,14 @@ pub fn text_mirror(
 pub fn hide_text_mirror() {
     with_activity(|env, activity| {
         env.call_method(activity, "hideTextMirror", "()V", &[])
+            .map(drop)
+    });
+}
+
+/// Hide the secondary display's solid black boot scrim once the first frame is presented.
+pub fn reveal_secondary_surface() {
+    with_activity(|env, activity| {
+        env.call_method(activity, "revealSecondarySurface", "()V", &[])
             .map(drop)
     });
 }
@@ -1417,7 +1445,7 @@ pub fn main(app: AndroidApp) {
         log::warn!("Could not initialize diagnostics: {error}");
     }
     crate::diagnostics::collect_exits(&private);
-    crate::entry::start(Default::default(), || {
+    crate::entry::start_android(args.clone(), || {
         log::info!(
             "Horizon: Android, game folder {}, private files {}, arguments {args:?}, environment {env:?}",
             home.display(),
@@ -1428,6 +1456,7 @@ pub fn main(app: AndroidApp) {
         }
         // Read from the APK's assets, which the app above opens.
         crate::preparer::put_shader_pack(&home);
+        crate::preparer::put_bundled_smods(&home);
         // The saved Microsoft sign-in renews while the game loads.
         crate::accounts::resume();
         winit::platform::android::set_input_hook(input::hook);

@@ -141,6 +141,7 @@ public final class GameFolderProvider extends DocumentsProvider {
         switch (extension) {
             case "zip":
             case "hmod":
+            case "smod":
             case "hshader":
                 return "application/zip";
             case "json":

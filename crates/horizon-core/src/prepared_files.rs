@@ -13,6 +13,11 @@
 //! this one), from another preparation (its copy of `horizon-resources.json`
 //! differs), or damaged. `HORIZON_NO_DATA_FILE=1` turns it off.
 //!
+//! Small reads go through a few cached blocks (`BLOCK`) rather than one read
+//! each: the entries are in name order, the order a start reads them in, so a
+//! block serves the files sharing it. On an HDD that is one sequential read
+//! instead of a seek per file, and on any disk it is fewer calls.
+//!
 //! Layout, little-endian, every part 8-aligned:
 //! - `HZDATA\0\0`, the version (u32), the file count (u32), the lengths (u64)
 //!   of the root's path, of `horizon-resources.json` and of the name pool;
@@ -25,7 +30,10 @@ use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 /// The file, in the prepared folder's root.
@@ -40,6 +48,13 @@ const MAGIC: [u8; 8] = *b"HZDATA\0\0";
 const VERSION: u32 = 2;
 const HEADER: usize = 40;
 const ENTRY: usize = 24;
+/// The bytes of the data file read at a time: a read smaller than this takes
+/// its blocks from a shared cache instead of the file.
+const BLOCK: u64 = 256 << 10;
+/// Blocks kept for the readers. A start loads several tables at once, each
+/// reading its own run of the file's name order, so a few blocks per reader
+/// stay warm while the whole cache stays small.
+const BLOCKS: usize = 16;
 
 /// Whether `name` (from the root) is a file this holds: under its folders,
 /// and not a sound (hundreds of MB, read one at a time while playing).
@@ -64,6 +79,41 @@ pub struct PreparedFiles {
     file: File,
     names: Box<str>,
     entries: Box<[Entry]>,
+    /// The file's length: a block at its end reads what it holds.
+    size: u64,
+    blocks: Mutex<Blocks>,
+}
+
+/// Blocks of the data file read recently, each kept until its room is needed.
+#[derive(Default)]
+struct Blocks {
+    /// Block number, its last use, and the bytes.
+    held: Vec<(u64, u64, Arc<[u8]>)>,
+    /// Counts uses, so the least recently used block goes first.
+    clock: u64,
+}
+impl Blocks {
+    fn get(&mut self, block: u64) -> Option<Arc<[u8]>> {
+        let i = self.held.iter().position(|(at, _, _)| *at == block)?;
+        self.clock += 1;
+        self.held[i].1 = self.clock;
+        Some(self.held[i].2.clone())
+    }
+    fn put(&mut self, block: u64, bytes: Arc<[u8]>) {
+        self.clock += 1;
+        // Two readers can finish the same cold block: keep one copy, refreshed.
+        if let Some(i) = self.held.iter().position(|(at, _, _)| *at == block) {
+            self.held[i] = (block, self.clock, bytes);
+            return;
+        }
+        if self.held.len() == BLOCKS {
+            let oldest = (0..BLOCKS)
+                .min_by_key(|&i| self.held[i].1)
+                .unwrap_or_default();
+            self.held.swap_remove(oldest);
+        }
+        self.held.push((block, self.clock, bytes));
+    }
 }
 
 impl PreparedFiles {
@@ -82,8 +132,55 @@ impl PreparedFiles {
             .binary_search_by(|e| self.name(e).cmp(name))
             .ok()?;
         let (offset, len) = self.entries[i].data;
-        let mut bytes = vec![0; len.min(max) as usize];
-        Some(read_at(&self.file, &mut bytes, offset).map(|()| bytes))
+        Some(self.read_range(offset, len.min(max)))
+    }
+    /// `len` bytes at `offset`: through the block cache for a small read,
+    /// whose neighbours a later read is likely to want, and straight from the
+    /// file for one as large as a block, which would only push the small
+    /// files' blocks out.
+    fn read_range(&self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        if len >= BLOCK {
+            let mut bytes = vec![0; len as usize];
+            return read_at(&self.file, &mut bytes, offset).map(|()| bytes);
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        let end = offset + len;
+        let mut at = offset;
+        while at < end {
+            let block = self.block(at / BLOCK)?;
+            let start = (at % BLOCK) as usize;
+            let take = ((end - at) as usize).min(block.len().saturating_sub(start));
+            if take == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            bytes.extend_from_slice(&block[start..start + take]);
+            at += take as u64;
+        }
+        Ok(bytes)
+    }
+    /// Block `block` of the file, read once and kept a while.
+    fn block(&self, block: u64) -> io::Result<Arc<[u8]>> {
+        let mut held = self.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bytes) = held.get(block) {
+            return Ok(bytes);
+        }
+        drop(held);
+        let start = block * BLOCK;
+        let len = BLOCK.min(self.size.saturating_sub(start));
+        if len == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut bytes = vec![0; len as usize];
+        read_at(&self.file, &mut bytes, start)?;
+        let bytes: Arc<[u8]> = bytes.into();
+        self.blocks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .put(block, bytes.clone());
+        Ok(bytes)
     }
     /// The files under `dir` (`/`-separated, from the root) and its
     /// subfolders, in name order, by their names from the root; `None` when
@@ -140,7 +237,9 @@ impl PreparedFiles {
             return Ok(None);
         };
         let entries: Box<[Entry]> = raw_entries
-            .chunks_exact(ENTRY)
+            .as_chunks::<ENTRY>()
+            .0
+            .iter()
             .map(|e| {
                 let at = |i: usize, n: usize| {
                     let mut b = [0; 8];
@@ -157,6 +256,8 @@ impl PreparedFiles {
             file,
             names: names.into(),
             entries,
+            size,
+            blocks: Mutex::new(Blocks::default()),
         };
         // Every name in the pool, in strict order; every file's bytes inside the file.
         let mut last: Option<&str> = None;
@@ -177,11 +278,26 @@ impl PreparedFiles {
     }
 }
 
+type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
+
+fn opened() -> std::sync::MutexGuard<'static, Opened> {
+    static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
+    OPENED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Drop cached handles for `root` after its contents are replaced in-process.
+pub fn invalidate(root: &Path) {
+    let canonical = fs::canonicalize(root).ok();
+    opened().retain(|(cached, _)| {
+        cached != root
+            && (canonical.is_none()
+                || fs::canonicalize(cached).ok().as_ref() != canonical.as_ref())
+    });
+}
+
 /// `root`'s file, opened once per process; `None` when it has no usable one.
 pub fn open(root: &Path) -> Option<Arc<PreparedFiles>> {
-    type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
-    static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
-    let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut opened = opened();
     if let Some((_, files)) = opened.iter().find(|(r, _)| r == root) {
         return files.clone();
     }
@@ -265,6 +381,13 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
 /// into place, so a reader sees the old file or the new one. Nothing is
 /// written for a root without `horizon-resources.json`.
 pub fn write(root: &Path) -> io::Result<()> {
+    write_with_readers(root, 1)
+}
+
+/// [`write`], reading the folders' files on `readers` threads: a virus scanner
+/// delays each file's first open, and scans several at once when several are
+/// asked for. The threads run at normal priority: not for a game being played.
+pub fn write_with_readers(root: &Path, readers: usize) -> io::Result<()> {
     let source = fs::read(root.join(SOURCE))?;
     let canonical = fs::canonicalize(root)?;
     let root_bytes = canonical.as_os_str().as_encoded_bytes();
@@ -280,6 +403,7 @@ pub fn write(root: &Path) -> io::Result<()> {
         + (files.len() * ENTRY) as u64
         + pad(pool_len as u64);
     let tmp = root.join(format!("{FILE_NAME}.{}.tmp", std::process::id()));
+    remove_abandoned(root);
     let result = (|| {
         let mut out = BufWriter::new(File::create(&tmp)?);
         out.write_all(&MAGIC)?;
@@ -311,13 +435,10 @@ pub fn write(root: &Path) -> io::Result<()> {
                 .collect::<Vec<_>>()
                 .as_slice(),
         )?;
-        for (_, path, len) in &files {
-            let bytes = fs::read(path)?;
-            // Changed since it was listed: the offsets would be wrong.
-            if bytes.len() as u64 != *len {
-                return Err(io::Error::other(format!("{} changed", path.display())));
+        for batch in files.chunks(READ_BATCH) {
+            for bytes in read_listed(batch, readers)? {
+                out.write_all(&bytes)?;
             }
-            out.write_all(&bytes)?;
         }
         out.into_inner()
             .map_err(io::IntoInnerError::into_error)?
@@ -328,6 +449,68 @@ pub fn write(root: &Path) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// How many files [`write_with_readers`] holds in memory at once.
+const READ_BATCH: usize = 512;
+
+/// `files`' bytes in their order, read on `readers` threads.
+fn read_listed(files: &[(String, PathBuf, u64)], readers: usize) -> io::Result<Vec<Vec<u8>>> {
+    if readers <= 1 {
+        return files.iter().map(read_listed_file).collect();
+    }
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..readers)
+            .map(|_| {
+                scope.spawn(|| -> io::Result<Vec<(usize, Vec<u8>)>> {
+                    let mut read = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(file) = files.get(at) else {
+                            return Ok(read);
+                        };
+                        read.push((at, read_listed_file(file)?));
+                    }
+                })
+            })
+            .collect();
+        let mut bytes = vec![Vec::new(); files.len()];
+        for worker in workers {
+            let read = worker
+                .join()
+                .map_err(|_| io::Error::other("a reader stopped"))??;
+            for (at, file) in read {
+                bytes[at] = file;
+            }
+        }
+        Ok(bytes)
+    })
+}
+
+fn read_listed_file((_, path, len): &(String, PathBuf, u64)) -> io::Result<Vec<u8>> {
+    let bytes = fs::read(path)?;
+    // Changed since it was listed: the offsets would be wrong.
+    if bytes.len() as u64 != *len {
+        return Err(io::Error::other(format!("{} changed", path.display())));
+    }
+    Ok(bytes)
+}
+
+/// Removes the temporary files of writers that stopped midway (the game or the
+/// launcher closed). One still being written on Windows can't be removed; on
+/// Unix its writer's rename fails, and a later start writes the file.
+fn remove_abandoned(root: &Path) {
+    let prefix = format!("{FILE_NAME}.");
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".tmp"))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The files under `dir` (named `name` from the root) this holds, with their
@@ -423,6 +606,48 @@ mod tests {
         root
     }
 
+    /// A writer that stopped midway leaves its temporary file: the next write
+    /// removes it, and nothing else.
+    #[test]
+    fn a_write_removes_what_a_stopped_writer_left() {
+        let root = root("abandoned");
+        let left = root.join(format!("{FILE_NAME}.1.tmp"));
+        let other = root.join("other.tmp");
+        fs::write(&left, b"cut short").unwrap();
+        fs::write(&other, b"not ours").unwrap();
+        write(&root).unwrap();
+        assert!(!left.exists());
+        assert!(other.exists());
+        assert!(PreparedFiles::open(&root).unwrap().is_some());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Several readers write the same file as one, past a batch's worth of files.
+    #[test]
+    fn readers_write_the_file_one_reader_writes() {
+        let root = root("readers");
+        for at in 0..READ_BATCH + 3 {
+            let name = root.join(format!("data/minecraft/recipe/r{at}.json"));
+            fs::write(name, format!("{{\"at\":{at}}}")).unwrap();
+        }
+        write(&root).unwrap();
+        let one = fs::read(root.join(FILE_NAME)).unwrap();
+        write_with_readers(&root, 4).unwrap();
+        assert!(one == fs::read(root.join(FILE_NAME)).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file that can't be read is an error however many readers there are.
+    #[test]
+    fn a_reader_error_stops_the_write() {
+        let root = root("reader-error");
+        let gone = root.join("gone");
+        let listed = [("gone".to_owned(), gone, 1)];
+        assert!(read_listed(&listed, 1).is_err());
+        assert!(read_listed(&listed, 4).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Every file of its folders reads back as the folder has it; the sounds
     /// and the top-level tables are left to the folder.
     #[test]
@@ -467,6 +692,59 @@ mod tests {
         assert!(files.list("data/minecraft/recipes").is_none());
         assert!(files.list("worldgen").is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Neighbouring reads share their blocks instead of reading the file
+    /// once each, and a read as large as a block skips the cache.
+    #[test]
+    fn small_reads_share_blocks_and_a_large_one_skips_them() {
+        let root = root("blocks");
+        let quarter = vec![7u8; (BLOCK / 4) as usize];
+        for at in 0..8 {
+            let path = root.join(format!("data/minecraft/recipe/run{at}.json"));
+            fs::write(path, quarter.as_slice()).unwrap();
+        }
+        let large = vec![9u8; BLOCK as usize + 1];
+        fs::write(
+            root.join("data/minecraft/recipe/zz_large.json"),
+            large.as_slice(),
+        )
+        .unwrap();
+        write(&root).unwrap();
+        let files = PreparedFiles::open(&root).unwrap().unwrap();
+        let held = || files.blocks.lock().unwrap().held.len();
+        for at in 0..8 {
+            let name = format!("data/minecraft/recipe/run{at}.json");
+            assert_eq!(files.read(&name).unwrap().unwrap(), quarter);
+        }
+        // Eight reads of a quarter block are two blocks' worth of bytes
+        // (three when the run straddles a boundary): not one per file.
+        assert!(held() <= 3, "{} blocks for eight adjacent reads", held());
+        let before = held();
+        files
+            .read("data/minecraft/recipe/run0.json")
+            .unwrap()
+            .unwrap();
+        assert_eq!(held(), before, "a block read again is not read again");
+        assert_eq!(
+            files
+                .read("data/minecraft/recipe/zz_large.json")
+                .unwrap()
+                .unwrap(),
+            large
+        );
+        assert_eq!(held(), before, "a read as large as a block takes no block");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Two readers that finish the same cold block keep one copy of it.
+    #[test]
+    fn a_block_finished_twice_is_kept_once() {
+        let mut blocks = Blocks::default();
+        blocks.put(7, Arc::from(&b"first"[..]));
+        blocks.put(7, Arc::from(&b"second"[..]));
+        assert_eq!(blocks.held.len(), 1);
+        assert_eq!(&*blocks.get(7).unwrap(), b"second");
     }
 
     /// A file from another preparation, damaged, or a link from another
@@ -579,6 +857,41 @@ mod tests {
             read_head(&added, 2).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn invalidate_drops_cached_handle_after_folder_replacement() {
+        let root = root("invalidate");
+        write(&root).unwrap();
+        let stick = root.join("data/minecraft/recipe/stick.json");
+        let added = root.join("assets/minecraft/textures/block/new.png");
+        assert_eq!(read(&stick).unwrap(), b"{\"stick\":1}");
+        assert_eq!(read(&added).unwrap_err().kind(), io::ErrorKind::NotFound);
+
+        let replacement = root.with_extension("replacement");
+        let _ = fs::remove_dir_all(&replacement);
+        fs::create_dir_all(replacement.join("data/minecraft/recipe")).unwrap();
+        fs::create_dir_all(replacement.join("assets/minecraft/textures/block")).unwrap();
+        fs::write(
+            replacement.join("data/minecraft/recipe/stick.json"),
+            b"{\"stick\":2}",
+        )
+        .unwrap();
+        fs::write(
+            replacement.join("assets/minecraft/textures/block/new.png"),
+            b"v2",
+        )
+        .unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        fs::rename(&replacement, &root).unwrap();
+
+        // Still cached before invalidation (serves v1 from the unlinked handle).
+        assert_eq!(read(&stick).unwrap(), b"{\"stick\":1}");
+        invalidate(&root);
+        assert_eq!(read(&stick).unwrap(), b"{\"stick\":2}");
+        assert_eq!(read(&added).unwrap(), b"v2");
+        invalidate(&root);
         let _ = fs::remove_dir_all(&root);
     }
 }

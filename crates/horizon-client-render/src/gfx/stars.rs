@@ -4,12 +4,13 @@
 //! and uploaded every frame.
 use glam::{Mat4, Vec3};
 use horizon_core::random::RandomSource;
+use mod_api::{__private::listened, HookId, StarMeshEdit};
 use wgpu::util::DeviceExt;
 
 /// `SkyRenderer.buildStars` with its fixed seed: up to 1500 quads on a
 /// sphere of radius 100, each turned to face the centre and spun about its
 /// own axis, as triangles (two per quad).
-pub fn star_triangles() -> Vec<[f32; 3]> {
+pub(super) fn star_triangles() -> Vec<[f32; 3]> {
     let mut random = horizon_core::random::LegacyRandom::new(10842);
     let mut out = Vec::with_capacity(1500 * 6);
     for _ in 0..1500 {
@@ -41,91 +42,49 @@ pub fn star_triangles() -> Vec<[f32; 3]> {
     out
 }
 
+/// Native build hook, after the stock geometry and before its one upload.
+#[inline(never)]
+pub fn native_build_stars(mesh: &mut StarMeshEdit<'_>) {
+    mod_api::dispatch_build_stars(mesh);
+}
+
+/// Native bridge for the renderer's visible star draw, shared with `core/stars`.
+#[inline(never)]
+pub fn native_render_stars(
+    angle_degrees: f32,
+    brightness: f32,
+    sky_from_stars: [[f32; 4]; 4],
+    cancel: &mut bool,
+) {
+    mod_api::dispatch_render_stars(angle_degrees, brightness, sky_from_stars, cancel);
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniform {
     clip_from_sky: [[f32; 4]; 4],
     color: [f32; 4],
-}
-
-/// The stars' pipeline descriptor, handed to `make`.
-fn with_descriptor<R>(
-    (layout, shader, format): (
-        &wgpu::PipelineLayout,
-        &wgpu::ShaderModule,
-        wgpu::TextureFormat,
-    ),
-    (label, vertex, depth_compare): (&str, &str, wgpu::CompareFunction),
-    make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
-) -> R {
-    let attributes = wgpu::vertex_attr_array![0 => Float32x3];
-    make(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some(vertex),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: 12,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attributes,
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: None,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(depth_compare),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some("fs_stars"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                // RenderPipelines.STARS: the celestial blend (src alpha, one), with the
-                // colour premultiplied in fs_stars, so its alpha can carry HDR's mark.
-                blend: Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent::REPLACE,
-                }),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    hdr_settings: [f32; 4],
+    hdr_light: [f32; 4],
 }
 
 pub(super) struct Stars {
     pipeline: wgpu::RenderPipeline,
-    layout: wgpu::PipelineLayout,
-    shader: wgpu::ShaderModule,
+    pipeline_after_solid: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
-    vertices: wgpu::Buffer,
+    vertices: Option<wgpu::Buffer>,
     count: u32,
+    needs_mesh: bool,
+    use_after_solid: bool,
 }
 
 impl Stars {
-    pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let triangles = star_triangles();
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Stars vertex buffer"),
-            contents: bytemuck::cast_slice(&triangles),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
+    /// The stars onto a frame of `format`, holding linear light when `linear`.
+    pub(super) fn new(
+        device: &wgpu::Device,
+        (format, linear): (wgpu::TextureFormat, bool),
+    ) -> Self {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Stars rotation and brightness"),
             size: std::mem::size_of::<Uniform>() as u64,
@@ -155,76 +114,178 @@ impl Stars {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Stars shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("stars.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                (super::wgsl_prefix::HDR_LIGHT.to_owned() + include_str!("stars.wgsl")).into(),
+            ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Stars layout"),
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipeline = with_descriptor(
-            (&pipeline_layout, &shader, format),
-            ("Stars", "vs_stars", wgpu::CompareFunction::Always),
-            |descriptor| device.create_render_pipeline(descriptor),
-        );
+        let attributes = wgpu::vertex_attr_array![0 => Float32x3];
+        let make_pipeline = |label, depth_compare| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_stars"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 12,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(depth_compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_stars"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &super::linear_blend::frame_constants(format, linear),
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        // RenderPipelines.STARS: the celestial blend (src alpha, one), with the
+                        // colour premultiplied in fs_stars.
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent::REPLACE,
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make_pipeline("Stars", wgpu::CompareFunction::Always);
+        let pipeline_after_solid =
+            make_pipeline("Stars (after solid)", wgpu::CompareFunction::Equal);
         Self {
             pipeline,
-            layout: pipeline_layout,
-            shader,
+            pipeline_after_solid,
             group,
             uniform,
-            vertices,
-            count: triangles.len() as u32,
+            vertices: None,
+            count: 0,
+            needs_mesh: true,
+            use_after_solid: false,
         }
     }
 
+    fn build_mesh(&mut self, device: &wgpu::Device) {
+        let mut triangles = star_triangles();
+        if listened(HookId::BuildStars) {
+            native_build_stars(&mut StarMeshEdit::new(&mut triangles));
+        }
+        if !triangles.is_empty() {
+            self.vertices = Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Stars vertex buffer"),
+                    contents: bytemuck::cast_slice(&triangles),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+            );
+        }
+        self.count = triangles.len() as u32;
+        self.needs_mesh = false;
+    }
+
     /// This frame's sky rotation (camera-relative world from star space,
-    /// times the view projection) and star brightness.
+    /// times the view projection) and star brightness. When `pin_to_far` is
+    /// true, pins clip depth to reversed-Z `z = 0.0` and selects the
+    /// depth-equal pipeline for [`Self::draw`].
     pub(super) fn prepare(
-        &self,
+        &mut self,
         uploads: &mut super::upload::Uploads,
         encoder: &mut wgpu::CommandEncoder,
         clip_from_sky: Mat4,
         brightness: f32,
+        globals: &super::Globals,
+        pin_to_far: bool,
     ) {
+        self.use_after_solid = pin_to_far;
         let b = brightness.clamp(0.0, 1.0);
+        let clip_from_sky = if pin_to_far {
+            super::zero_z_row(clip_from_sky)
+        } else {
+            clip_from_sky.to_cols_array_2d()
+        };
         let uniform = Uniform {
-            clip_from_sky: clip_from_sky.to_cols_array_2d(),
+            clip_from_sky,
             color: [b; 4],
+            hdr_settings: globals.hdr_settings,
+            hdr_light: globals.hdr_light,
         };
         uploads.buffer(encoder, &self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
-    /// The stars at the far plane, for the sky drawn after solid terrain (`late_sky`). None
-    /// where the device refuses it.
-    pub(super) fn late_pipeline(
-        &self,
-        kept: &super::reuse::On<'_>,
-        format: wgpu::TextureFormat,
-    ) -> Option<wgpu::RenderPipeline> {
-        with_descriptor(
-            (&self.layout, &self.shader, format),
-            (
-                "Late stars",
-                "vs_stars_late",
-                wgpu::CompareFunction::GreaterEqual,
-            ),
-            |descriptor| kept.try_create_render_pipeline(descriptor),
-        )
-    }
-
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_through(pass, &self.pipeline);
-    }
-
-    pub(super) fn draw_through(
-        &self,
+    /// Once the renderer really reaches the star stage, run the build with client setup
+    /// complete. Loading renderers never need star geometry. Both pipelines use this same mesh.
+    pub(super) fn draw_stage(
+        &mut self,
+        device: &wgpu::Device,
         pass: &mut wgpu::RenderPass<'_>,
-        pipeline: &wgpu::RenderPipeline,
-    ) {
-        pass.set_pipeline(pipeline);
+        core: Option<&super::core_sky::CoreSky>,
+        sky_from_stars: impl FnOnce() -> Mat4,
+        angle_degrees: f32,
+        brightness: f32,
+    ) -> bool {
+        if self.needs_mesh {
+            self.build_mesh(device);
+        }
+        let Some(vertices) = &self.vertices else {
+            return false;
+        };
+        if listened(HookId::RenderStars) {
+            let mut cancel = false;
+            native_render_stars(
+                angle_degrees,
+                brightness.clamp(0.0, 1.0),
+                sky_from_stars().to_cols_array_2d(),
+                &mut cancel,
+            );
+            if cancel {
+                return false;
+            }
+        }
+        match core {
+            Some(core) => core.draw_stars(pass, vertices, self.count),
+            None => self.draw(pass),
+        }
+        true
+    }
+
+    #[horizon_mod_api_macros::replaceable]
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(vertices) = &self.vertices else {
+            return;
+        };
+        pass.set_pipeline(if self.use_after_solid {
+            &self.pipeline_after_solid
+        } else {
+            &self.pipeline
+        });
         pass.set_bind_group(0, &self.group, &[]);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(0, vertices.slice(..));
         pass.draw(0..self.count, 0..1);
     }
 }

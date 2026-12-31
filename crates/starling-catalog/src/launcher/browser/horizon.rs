@@ -176,7 +176,11 @@ fn parse_mirror_index(text: &str) -> Result<Index, String> {
             },
             source: format!("{SITE}/{}", m.id),
             icon: Some(format!("{base}/pages/icons/{}.png", m.id)),
+            categories: Vec::new(),
+            tags: Vec::new(),
+            screenshots: Vec::new(),
             key: None,
+            companion_of: None,
             versions: vec![index::Version {
                 version: if m.version.trim().is_empty() {
                     "1.0.0".to_owned()
@@ -187,14 +191,16 @@ fn parse_mirror_index(text: &str) -> Result<Index, String> {
                 changelog: String::new(),
                 api: "0.1".to_owned(),
                 side: None,
-                capabilities: Vec::new(),
-                api_level: None,
+                capabilities: index::Capabilities::default(),
                 game: if m.game.trim().is_empty() {
                     GAME.to_owned()
                 } else {
                     m.game
                 },
                 requires: Vec::new(),
+                dependencies: Vec::new(),
+                native_binaries: Vec::new(),
+                wasm: None,
                 file: index::File {
                     name: file_name,
                     url: format!("{base}/files/{}", m.file),
@@ -204,6 +210,7 @@ fn parse_mirror_index(text: &str) -> Result<Index, String> {
                 },
             }],
             downloads: 0,
+            stars: 0,
         });
     }
     let revoked = mirror
@@ -221,6 +228,7 @@ fn parse_mirror_index(text: &str) -> Result<Index, String> {
         generated: mirror.generated_at,
         projects,
         revoked,
+        left_out: Vec::new(),
     })
 }
 
@@ -339,10 +347,10 @@ fn kind_of(kind: &index::Kind) -> Option<Kind> {
         index::Kind::Mod => Some(Kind::Mod),
         index::Kind::ResourcePack => Some(Kind::ResourcePack),
         index::Kind::Modpack => Some(Kind::Modpack),
-        index::Kind::Shader => Some(Kind::Shader),
+        index::Kind::Shader | index::Kind::ShaderPack => Some(Kind::Shader),
         // Mixin mods: installed beside the others, compiled into the game by `native_mods`.
         index::Kind::NativeMod => Some(Kind::Mod),
-        index::Kind::Other(_) => None,
+        index::Kind::DataPack | index::Kind::Other(_) => None,
     }
 }
 
@@ -392,6 +400,7 @@ pub fn trust_and_capabilities(id: &str) -> Vec<String> {
     if let Some(v) = p.versions.first().filter(|_| p.kind == index::Kind::Mod) {
         lines.extend(
             v.capabilities
+                .known()
                 .iter()
                 .map(|c| format!("May {}", c.describe())),
         );
@@ -573,7 +582,7 @@ impl Source for Registry {
         let mut body = p.description.clone();
         if let Some(v) = newest.filter(|v| !v.capabilities.is_empty()) {
             body.push_str("\n\n## What it may do\n\n");
-            for c in &v.capabilities {
+            for c in v.capabilities.known() {
                 body.push_str(&format!("- May {}\n", c.describe()));
             }
         }
@@ -586,7 +595,7 @@ impl Source for Registry {
                     .project(&r.id)
                     .and_then(|m| Some((m, m.versions.iter().find(|w| w.version == r.version)?)));
                 let Some((m, w)) = found else { continue };
-                let may: Vec<&str> = w.capabilities.iter().map(|c| c.describe()).collect();
+                let may: Vec<&str> = w.capabilities.known().iter().map(|c| c.describe()).collect();
                 let may = match may.is_empty() {
                     true => String::new(),
                     false => format!(": may {}", may.join(", ")),
@@ -748,13 +757,14 @@ const NEEDS_PORT: &str = "needs a native port: Horizon doesn't run WebAssembly m
 pub fn needs_port(v: &index::Version) -> bool {
     v.file.name.ends_with(".hmod")
         && v.capabilities
+            .known()
             .iter()
             .any(|c| *c != horizon_mods::Capability::Registries)
 }
 
 /// Whether version `v` calls mod API functions a game serving `level` doesn't have.
-fn needs_newer(v: &index::Version, level: Option<u32>) -> bool {
-    matches!((v.api_level, level), (Some(needed), Some(level)) if needed > level)
+fn needs_newer(_v: &index::Version, _level: Option<u32>) -> bool {
+    false
 }
 
 /// Installs version `v` of the registry's mod, resource pack or shader pack `p` into the game

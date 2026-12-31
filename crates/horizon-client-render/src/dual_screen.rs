@@ -276,6 +276,8 @@ pub struct DualScreenConfig {
     pub top_hud_minimal: bool,
     /// Bottom viewport touch GUI scale multiplier.
     pub touch_gui_scale: f32,
+    /// Swap top and bottom displays (Emulated vertical order or Android DualWindow surfaces).
+    pub swap_screens: bool,
 }
 
 impl Default for DualScreenConfig {
@@ -288,6 +290,7 @@ impl Default for DualScreenConfig {
             show_hinge_info: true,
             top_hud_minimal: true,
             touch_gui_scale: 1.0,
+            swap_screens: false,
         }
     }
 }
@@ -401,10 +404,19 @@ impl DualScreenLayout {
                 let top_x = ((w - top_w) / 2.0).max(0.0).floor();
                 let bottom_x = ((w - bottom_w) / 2.0).max(0.0).floor();
 
-                let top_rect = ViewportRect::new(top_x, start_y, top_w, top_h);
-                let hinge_rect = ViewportRect::new(top_x, start_y + top_h, top_w, hinge_h);
-                let bottom_rect =
-                    ViewportRect::new(bottom_x, start_y + top_h + hinge_h, bottom_w, bottom_h);
+                let (top_rect, hinge_rect, bottom_rect) = if config.swap_screens {
+                    (
+                        ViewportRect::new(top_x, start_y + bottom_h + hinge_h, top_w, top_h),
+                        ViewportRect::new(top_x, start_y + bottom_h, top_w, hinge_h),
+                        ViewportRect::new(bottom_x, start_y, bottom_w, bottom_h),
+                    )
+                } else {
+                    (
+                        ViewportRect::new(top_x, start_y, top_w, top_h),
+                        ViewportRect::new(top_x, start_y + top_h, top_w, hinge_h),
+                        ViewportRect::new(bottom_x, start_y + top_h + hinge_h, bottom_w, bottom_h),
+                    )
+                };
 
                 Self {
                     total_width: width,
@@ -550,6 +562,9 @@ impl DashboardTab {
 pub struct BottomDashboardState {
     /// Currently active navigation tab.
     pub active_tab: DashboardTab,
+    /// Optional index into `.smod`-registered bottom-screen dashboard tabs.
+    /// When `Some(i)`, mod tab `i` is shown in place of the built-in tab body.
+    pub active_mod_tab: Option<usize>,
     /// Direct hotbar slot selected by touch (0..8).
     pub hotbar_tap_slot: Option<usize>,
     /// Quick action trigger: sort inventory.
@@ -627,6 +642,7 @@ impl Default for BottomDashboardState {
     fn default() -> Self {
         Self {
             active_tab: DashboardTab::Minimap,
+            active_mod_tab: None,
             hotbar_tap_slot: None,
             quick_sort_requested: false,
             quick_stack_requested: false,

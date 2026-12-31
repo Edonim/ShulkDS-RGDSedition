@@ -22,7 +22,91 @@ pub(super) fn reset_kit_sources(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn count_files(src: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(src) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(ty) = entry.file_type() else {
+            continue;
+        };
+        if ty.is_dir() {
+            total += count_files(&entry.path());
+        } else {
+            total += 1;
+        }
+    }
+    total
+}
+
+fn copy_dir_all(
+    src: &Path,
+    dst: &Path,
+    done: &mut u64,
+    total: u64,
+    progress: &dyn Fn(u64, u64),
+) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let target = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &target, done, total, progress)?;
+        } else {
+            if ty.is_symlink() {
+                #[cfg(unix)]
+                {
+                    let link = fs::read_link(entry.path())?;
+                    std::os::unix::fs::symlink(link, &target)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    fs::copy(entry.path(), &target)?;
+                }
+            } else {
+                fs::copy(entry.path(), &target)?;
+            }
+            *done += 1;
+            if (*done).is_multiple_of(32) || *done == total {
+                progress(*done, total);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn move_dir(src: &Path, dst: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(18) => {
+            if dst.exists() {
+                let _ = fs::remove_dir_all(dst);
+            }
+            let total = count_files(src);
+            let mut done = 0u64;
+            progress(0, total);
+            copy_dir_all(src, dst, &mut done, total, progress).map_err(|e| {
+                let _ = fs::remove_dir_all(dst);
+                format!("{e}")
+            })?;
+            let _ = fs::remove_dir_all(src);
+            Ok(())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub(super) fn activate(made: &Path, destination: &Path) -> Result<(), String> {
+    activate_with_progress(made, destination, &|_, _| {})
+}
+
+pub(super) fn activate_with_progress(
+    made: &Path,
+    destination: &Path,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), String> {
     if made == destination {
         return Ok(());
     }
@@ -49,7 +133,7 @@ pub(super) fn activate(made: &Path, destination: &Path) -> Result<(), String> {
         fs::rename(destination, &backup)
             .map_err(|e| format!("Cannot preserve previous resources: {e}"))?;
     }
-    if let Err(error) = fs::rename(made, destination) {
+    if let Err(error) = move_dir(made, destination, progress) {
         if previous && let Err(restore) = fs::rename(&backup, destination) {
             return Err(format!(
                 "Cannot activate resources: {error}; previous resources remain at {} (restore failed: {restore})",
@@ -60,6 +144,7 @@ pub(super) fn activate(made: &Path, destination: &Path) -> Result<(), String> {
             "Cannot activate resources: {error}; previous resources preserved"
         ));
     }
+    horizon_core::prepared_files::invalidate(destination);
     if previous && let Err(error) = fs::remove_dir_all(&backup) {
         log::warn!("Resources installed; old resource backup could not be removed: {error}");
     }
